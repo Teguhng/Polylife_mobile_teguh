@@ -52,13 +52,12 @@ class AuthFrame extends StatelessWidget {
           ),
           Positioned.fill(
             child: IgnorePointer(
-              child: Opacity(
-                opacity: 0.3,
+              child: RepaintBoundary(
                 child: CustomPaint(
                   painter: _GridPainter(
                     lineColor: const Color(
                       0xFF8181FF,
-                    ).withValues(alpha: isDark ? 0.12 : 0.2),
+                    ).withValues(alpha: (isDark ? 0.12 : 0.2) * 0.3),
                     step: 32,
                   ),
                 ),

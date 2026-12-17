@@ -1,5 +1,6 @@
 import 'package:path/path.dart' as p;
 import 'package:mobile_ver/core/security/local_data_crypto.dart';
+import 'package:mobile_ver/core/sync/sync_models.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
@@ -8,8 +9,9 @@ class AppDatabase {
 
   static final AppDatabase instance = AppDatabase._();
 
-  static const int _version = 5;
+  static const int _version = 7;
   Database? _database;
+  Future<Database>? _openingDatabase;
 
   Future<Database> get database async {
     final existing = _database;
@@ -17,6 +19,23 @@ class AppDatabase {
       return existing;
     }
 
+    final opening = _openingDatabase;
+    if (opening != null) {
+      return opening;
+    }
+
+    final future = _openDatabase();
+    _openingDatabase = future;
+    try {
+      final db = await future;
+      _database = db;
+      return db;
+    } finally {
+      _openingDatabase = null;
+    }
+  }
+
+  Future<Database> _openDatabase() async {
     final String dbPath;
 
     if (kIsWeb) {
@@ -26,14 +45,21 @@ class AppDatabase {
       dbPath = p.join(root, 'polylife_mobile.db');
     }
 
-    final db = await openDatabase(
+    return openDatabase(
       dbPath,
       version: _version,
+      onConfigure: (db) async {
+        if (!kIsWeb) {
+          // journal_mode returns a row, which Android rejects through execute().
+          await db.rawQuery('PRAGMA journal_mode=WAL');
+          await db.execute('PRAGMA synchronous=NORMAL');
+          await db.execute('PRAGMA temp_store=MEMORY');
+          await db.execute('PRAGMA foreign_keys=ON');
+        }
+      },
       onCreate: _create,
       onUpgrade: _upgrade,
     );
-    _database = db;
-    return db;
   }
 
   Future<T> transaction<T>(Future<T> Function(Transaction txn) action) async {
@@ -41,31 +67,103 @@ class AppDatabase {
     return db.transaction(action);
   }
 
-  Future<void> clearUserData(int userId) async {
-    if (userId <= 0) {
-      return;
-    }
+  Future<bool> hasPendingOutbox(int userId) async {
+    if (userId <= 0) return false;
+    return _hasOutbox(await database, userId);
+  }
 
+  // Conflict and rejection still represent work owned only by this device.
+  Future<bool> _hasOutbox(DatabaseExecutor db, int userId) async {
+    final rows = await db.query(
+      'sync_outbox',
+      columns: ['operation_id'],
+      where: 'user_id = ?',
+      whereArgs: [userId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<void> clearOtherUsersData(int activeUserId) async {
+    if (activeUserId <= 0) return;
+    final unusedKeys = <int>{};
     await transaction((txn) async {
-      for (final table in const [
-        'catatan_local',
-        'keuangan_local',
-        'todo_local',
-        'jadwal_local',
-        'reminder_local',
+      final otherUserIds = <int>{};
+      for (final table in [
+        ...syncEntityTables.values,
         'pengumuman_local',
         'sync_outbox',
       ]) {
-        await txn.delete(table, where: 'user_id = ?', whereArgs: [userId]);
+        final rows = await txn.query(
+          table,
+          distinct: true,
+          columns: ['user_id'],
+          where: 'user_id != ?',
+          whereArgs: [activeUserId],
+        );
+        for (final row in rows) {
+          final uid = (row['user_id'] as num?)?.toInt();
+          if (uid != null && uid > 0) otherUserIds.add(uid);
+        }
       }
-      await txn.delete(
-        'sync_metadata',
-        where: 'key = ?',
-        whereArgs: ['sync_cursor'],
-      );
+      for (final otherId in otherUserIds) {
+        if (await _clearCache(txn, otherId)) unusedKeys.add(otherId);
+      }
     });
+    for (final otherId in unusedKeys) {
+      await LocalDataCrypto.deleteUserKey(otherId);
+    }
+  }
 
-    await LocalDataCrypto.deleteUserKey(userId);
+  Future<void> clearSyncedUserData(int userId) =>
+      _clearUser(userId, discardOutbox: false);
+
+  Future<void> clearUserData(int userId) =>
+      _clearUser(userId, discardOutbox: true);
+
+  Future<void> _clearUser(int userId, {required bool discardOutbox}) async {
+    if (userId <= 0) return;
+    final unused = await transaction((txn) async {
+      if (discardOutbox) {
+        await txn.delete(
+          'sync_outbox',
+          where: 'user_id = ?',
+          whereArgs: [userId],
+        );
+      }
+      return _clearCache(txn, userId);
+    });
+    if (unused) await LocalDataCrypto.deleteUserKey(userId);
+  }
+
+  // Check and prune in the same transaction. Keep only outstanding rows
+  // and their encryption key. A fresh login must rebuild the clean cache.
+  Future<bool> _clearCache(Transaction txn, int userId) async {
+    final pending = await _hasOutbox(txn, userId);
+    for (final entry in syncEntityTables.entries) {
+      await txn.delete(
+        entry.value,
+        where: pending
+            ? 'user_id = ? AND local_uuid NOT IN (SELECT entity_local_uuid '
+                  'FROM sync_outbox WHERE user_id = ? AND entity_type = ?)'
+            : 'user_id = ?',
+        whereArgs: [
+          userId,
+          if (pending) ...[userId, entry.key],
+        ],
+      );
+    }
+    await txn.delete(
+      'pengumuman_local',
+      where: 'user_id = ?',
+      whereArgs: [userId],
+    );
+    await txn.delete(
+      'sync_metadata',
+      where: 'key = ?',
+      whereArgs: [syncCursorKey(userId)],
+    );
+    return !pending;
   }
 
   Future<void> _create(Database db, int version) async {
@@ -165,8 +263,8 @@ class AppDatabase {
 
     await db.execute('''
       CREATE TABLE pengumuman_local (
-        server_id INTEGER PRIMARY KEY,
         user_id INTEGER NOT NULL,
+        server_id INTEGER NOT NULL,
         title TEXT NOT NULL,
         body TEXT,
         excerpt TEXT NOT NULL,
@@ -174,7 +272,8 @@ class AppDatabase {
         target_mode TEXT NOT NULL,
         published_at TEXT NOT NULL,
         creator_json TEXT,
-        updated_at TEXT
+        updated_at TEXT,
+        PRIMARY KEY (user_id, server_id)
       )
     ''');
 
@@ -241,6 +340,25 @@ class AppDatabase {
     await db.execute(
       'CREATE INDEX idx_outbox_pending ON sync_outbox(user_id, status, created_at)',
     );
+    await db.execute(
+      'CREATE INDEX idx_pengumuman_user ON pengumuman_local(user_id, published_at)',
+    );
+    await _createPerformanceIndexes(db);
+  }
+
+  Future<void> _createPerformanceIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending ON sync_outbox(user_id, status, locked_until, created_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_catatan_user_trash_updated ON catatan_local(user_id, deleted_locally, status_sampah, updated_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_keuangan_user_del_date ON keuangan_local(user_id, deleted_locally, tanggal)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_todo_user_del_status ON todo_local(user_id, deleted_locally, completed, due_at)',
+    );
   }
 
   Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {
@@ -298,9 +416,45 @@ class AppDatabase {
       );
       await db.delete(
         'sync_metadata',
-        where: 'key = ?',
-        whereArgs: ['sync_cursor'],
+        where: 'key = ? OR key LIKE ?',
+        whereArgs: ['sync_cursor', 'sync_cursor:%'],
       );
+    }
+
+    if (oldVersion < 6) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS pengumuman_local_v6 (
+          user_id INTEGER NOT NULL,
+          server_id INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          body TEXT,
+          excerpt TEXT NOT NULL,
+          image_url TEXT,
+          target_mode TEXT NOT NULL,
+          published_at TEXT NOT NULL,
+          creator_json TEXT,
+          updated_at TEXT,
+          PRIMARY KEY (user_id, server_id)
+        )
+      ''');
+      await db.execute('''
+        INSERT OR REPLACE INTO pengumuman_local_v6 (
+          user_id, server_id, title, body, excerpt, image_url, target_mode, published_at, creator_json, updated_at
+        )
+        SELECT user_id, server_id, title, body, excerpt, image_url, target_mode, published_at, creator_json, updated_at
+        FROM pengumuman_local
+      ''');
+      await db.execute('DROP TABLE pengumuman_local');
+      await db.execute(
+        'ALTER TABLE pengumuman_local_v6 RENAME TO pengumuman_local',
+      );
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_pengumuman_user ON pengumuman_local(user_id, published_at)',
+      );
+    }
+
+    if (oldVersion < 7) {
+      await _createPerformanceIndexes(db);
     }
   }
 

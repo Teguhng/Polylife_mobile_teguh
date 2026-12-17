@@ -1,3 +1,4 @@
+import 'dart:async' show Zone;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,6 +9,9 @@ import 'package:mobile_ver/core/storage/local_storage.dart';
 
 class ApiClient {
   static const Duration _timeout = Duration(seconds: 20);
+  static final http.Client _defaultClient = http.Client();
+  static http.Client get _client =>
+      Zone.current == Zone.root ? _defaultClient : http.Client();
   static String get baseUrl => ApiConfig.baseUrl;
 
   static Future<Map<String, String>> _getHeaders() async {
@@ -21,7 +25,7 @@ class ApiClient {
 
   static Future<http.Response> get(String endpoint) async {
     final headers = await _getHeaders();
-    return http
+    return _client
         .get(ApiConfig.endpointUri(endpoint), headers: headers)
         .timeout(_timeout);
   }
@@ -31,7 +35,7 @@ class ApiClient {
     Map<String, dynamic> body,
   ) async {
     final headers = await _getHeaders();
-    return http
+    return _client
         .post(
           ApiConfig.endpointUri(endpoint),
           headers: headers,
@@ -66,9 +70,9 @@ class ApiClient {
       ),
     );
 
-    final response = await request.send().timeout(_timeout);
+    final response = await _client.send(request).timeout(_timeout);
 
-    return http.Response.fromStream(response);
+    return http.Response.fromStream(response).timeout(_timeout);
   }
 
   static Future<http.Response> postMultipartBytes(
@@ -97,9 +101,9 @@ class ApiClient {
       ),
     );
 
-    final response = await request.send().timeout(_timeout);
+    final response = await _client.send(request).timeout(_timeout);
 
-    return http.Response.fromStream(response);
+    return http.Response.fromStream(response).timeout(_timeout);
   }
 
   static Future<http.Response> put(
@@ -107,7 +111,7 @@ class ApiClient {
     Map<String, dynamic> body,
   ) async {
     final headers = await _getHeaders();
-    return http
+    return _client
         .put(
           ApiConfig.endpointUri(endpoint),
           headers: headers,
@@ -121,7 +125,7 @@ class ApiClient {
     Map<String, dynamic> body,
   ) async {
     final headers = await _getHeaders();
-    return http
+    return _client
         .patch(
           ApiConfig.endpointUri(endpoint),
           headers: headers,
@@ -132,7 +136,7 @@ class ApiClient {
 
   static Future<http.Response> delete(String endpoint) async {
     final headers = await _getHeaders();
-    return http
+    return _client
         .delete(ApiConfig.endpointUri(endpoint), headers: headers)
         .timeout(_timeout);
   }
@@ -142,7 +146,7 @@ class ApiClient {
     Map<String, dynamic> body,
   ) async {
     final headers = await _getHeaders();
-    return http
+    return _client
         .delete(
           ApiConfig.endpointUri(endpoint),
           headers: headers,

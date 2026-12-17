@@ -9,6 +9,7 @@ void main() {
   final storage = <String, String>{};
 
   setUp(() {
+    LocalDataCrypto.clearMemoryCacheForTest();
     storage.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {

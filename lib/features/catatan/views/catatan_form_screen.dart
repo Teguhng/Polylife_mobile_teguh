@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_ver/core/theme/app_theme_tokens.dart';
@@ -90,6 +92,7 @@ class _CatatanFormScreenState extends ConsumerState<CatatanFormScreen> {
       );
     }
 
+    if (!mounted) return;
     setState(() => _isLoading = false);
 
     if (success && mounted) {
@@ -139,7 +142,14 @@ class _CatatanFormScreenState extends ConsumerState<CatatanFormScreen> {
                         labelText: 'Judul Catatan',
                         hintText: 'Masukkan judul',
                       ),
-                      validator: (v) => v!.isEmpty ? 'Judul wajib diisi' : null,
+                      validator: (v) {
+                        final trimmed = (v ?? '').trim();
+                        if (trimmed.isEmpty) return 'Judul wajib diisi';
+                        if (trimmed.length > 180) {
+                          return 'Judul maksimal 180 karakter';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     InkWell(
@@ -166,6 +176,16 @@ class _CatatanFormScreenState extends ConsumerState<CatatanFormScreen> {
                         alignLabelWithHint: true,
                       ),
                       maxLines: 12,
+                      validator: (v) {
+                        final text = v ?? '';
+                        if (text.trim().isEmpty) {
+                          return 'Isi catatan wajib diisi';
+                        }
+                        if (utf8.encode(text).length > 36000) {
+                          return 'Isi catatan terlalu panjang (maksimal 36.000 byte)';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 16),
                     Container(

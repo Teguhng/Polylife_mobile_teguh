@@ -21,8 +21,10 @@ class JadwalItemCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = _styleForType(item.type);
+    final localStart = item.startAt.toLocal();
+    final localEnd = item.endAt.toLocal();
     final timeLabel =
-        '${DateFormat('HH:mm').format(item.startAt)} - ${DateFormat('HH:mm').format(item.endAt)}';
+        '${DateFormat('HH:mm').format(localStart)} - ${DateFormat('HH:mm').format(localEnd)}';
     final subtitleSegments = <String>[
       if (item.location.trim().isNotEmpty) item.location.trim(),
       if (item.notes.trim().isNotEmpty) item.notes.trim(),

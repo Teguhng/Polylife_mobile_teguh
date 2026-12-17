@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class LocalDataCryptoException implements Exception {
@@ -90,15 +91,48 @@ class LocalDataCrypto {
     }
   }
 
+  static final Map<int, SecretKey> _keyCache = {};
+  static final Map<int, Future<SecretKey>> _inFlightKeys = {};
+
+  @visibleForTesting
+  static void clearMemoryCacheForTest() {
+    _keyCache.clear();
+    _inFlightKeys.clear();
+  }
+
   static Future<void> deleteUserKey(int userId) async {
     if (userId <= 0) {
       return;
     }
 
+    _keyCache.remove(userId);
+    _inFlightKeys.remove(userId);
     await _secureStorage.delete(key: _keyName(userId));
   }
 
   static Future<SecretKey> _secretKeyForUser(int userId) async {
+    final cached = _keyCache[userId];
+    if (cached != null) {
+      return cached;
+    }
+
+    final inFlight = _inFlightKeys[userId];
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = _loadOrCreateSecretKey(userId);
+    _inFlightKeys[userId] = future;
+    try {
+      final key = await future;
+      _keyCache[userId] = key;
+      return key;
+    } finally {
+      _inFlightKeys.remove(userId);
+    }
+  }
+
+  static Future<SecretKey> _loadOrCreateSecretKey(int userId) async {
     final keyName = _keyName(userId);
     final existing = await _secureStorage.read(key: keyName);
     final existingBytes = _decodeKey(existing);

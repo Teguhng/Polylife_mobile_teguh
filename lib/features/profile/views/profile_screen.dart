@@ -8,10 +8,13 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 
+import 'package:mobile_ver/core/theme/app_theme_tokens.dart';
+import 'package:mobile_ver/features/ai/providers/ai_plan_provider.dart';
 import 'package:mobile_ver/features/auth/models/user_model.dart';
 import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
 import 'package:mobile_ver/features/ai/widgets/ai_app_bar_action.dart';
 import 'package:mobile_ver/features/profile/widgets/profile_avatar.dart';
+import 'package:mobile_ver/features/profile/widgets/profile_form_widgets.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -21,51 +24,28 @@ class ProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
-  final _displayNameController = TextEditingController();
-  final _bioController = TextEditingController();
-  final _phoneController = TextEditingController();
-  final _dateOfBirthController = TextEditingController();
-  final _locationController = TextEditingController();
-  final _timezoneController = TextEditingController();
-  final _currentPasswordController = TextEditingController();
-  final _newPasswordController = TextEditingController();
-  final _confirmPasswordController = TextEditingController();
   final _affiliationNameController = TextEditingController();
   final _studentIdNumberController = TextEditingController();
-  String _gender = '';
-  String _themePreference = 'system';
-  String _locale = 'id';
   String _affiliationType = 'university';
   String _studentIdType = 'nim';
-  bool _isSaving = false;
   bool _isAvatarBusy = false;
-  bool _isPasswordSaving = false;
+  bool _isRequestingPasswordReset = false;
   bool _isAffiliationEditing = false;
   bool _isAffiliationSaving = false;
   bool _isDeletingAccount = false;
-  String? _lastProfileFormSignature;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        _refreshProfile(showError: false);
+        _refreshProfile(initial: true);
       }
     });
   }
 
   @override
   void dispose() {
-    _displayNameController.dispose();
-    _bioController.dispose();
-    _phoneController.dispose();
-    _dateOfBirthController.dispose();
-    _locationController.dispose();
-    _timezoneController.dispose();
-    _currentPasswordController.dispose();
-    _newPasswordController.dispose();
-    _confirmPasswordController.dispose();
     _affiliationNameController.dispose();
     _studentIdNumberController.dispose();
     super.dispose();
@@ -74,10 +54,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final user = ref.watch(userProvider);
-    final palette = _ProfilePalette.of(context);
-    if (user != null) {
-      _hydrateProfileFormIfNeeded(user);
-    }
+    final palette = ProfilePalette.of(context);
 
     return Scaffold(
       backgroundColor: palette.background,
@@ -99,9 +76,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   context.go('/');
                 },
                 onRefresh: _refreshProfile,
-                onEdit: null,
-                onCancelEdit: null,
-                isEditing: false,
               ),
               const SizedBox(height: 16),
               if (user == null)
@@ -144,24 +118,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                _ProfileEditSection(
-                  isSaving: _isSaving,
-                  displayNameController: _displayNameController,
-                  bioController: _bioController,
-                  phoneController: _phoneController,
-                  dateOfBirthController: _dateOfBirthController,
-                  locationController: _locationController,
-                  timezoneController: _timezoneController,
-                  gender: _gender,
-                  themePreference: _themePreference,
-                  locale: _locale,
-                  onGenderChanged: (value) =>
-                      setState(() => _gender = value ?? ''),
-                  onThemeChanged: (value) =>
-                      setState(() => _themePreference = value ?? 'system'),
-                  onLocaleChanged: (value) =>
-                      setState(() => _locale = value ?? 'id'),
-                  onSave: _saveProfile,
+                _AiSettingsSection(
+                  onOpen: () => context.pushNamed('ai-settings'),
+                ),
+                const SizedBox(height: 14),
+                Semantics(
+                  container: true,
+                  button: true,
+                  child: ProfileActionButton(
+                    label: 'Edit profil',
+                    onTap: () => context.pushNamed('profile-edit'),
+                  ),
                 ),
                 const SizedBox(height: 14),
                 _AffiliationSection(
@@ -183,11 +150,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ),
                 const SizedBox(height: 16),
                 _SecuritySection(
-                  currentPasswordController: _currentPasswordController,
-                  newPasswordController: _newPasswordController,
-                  confirmPasswordController: _confirmPasswordController,
-                  isSaving: _isPasswordSaving,
-                  onSubmit: _updatePassword,
+                  isRequestingReset: _isRequestingPasswordReset,
+                  onRequestReset: _requestPasswordReset,
                 ),
                 const SizedBox(height: 14),
                 _DangerZoneSection(
@@ -204,12 +168,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
   }
 
-  Future<void> _refreshProfile({bool showError = true}) async {
+  Future<void> _refreshProfile({bool initial = false}) async {
     final messenger = ScaffoldMessenger.of(context);
     final result = await ref.read(authProvider.notifier).refreshCurrentUser();
-    if (!mounted || result.isSuccess || !showError) return;
+    if (!mounted || initial) return;
 
-    messenger.showSnackBar(SnackBar(content: Text(result.message)));
+    final user = ref.read(userProvider);
+    if (user != null) ref.invalidate(aiPlanNameProvider(user.id));
+    if (!result.isSuccess) {
+      messenger.showSnackBar(SnackBar(content: Text(result.message)));
+    }
   }
 
   Future<void> _logout() async {
@@ -218,91 +186,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     if (mounted) {
       router.go('/login');
     }
-  }
-
-  void _hydrateProfileFormIfNeeded(User user) {
-    if (_isSaving) {
-      return;
-    }
-
-    final profile = user.profile;
-    final signature = [
-      profile?.displayName ?? '',
-      profile?.bio ?? '',
-      profile?.phone ?? '',
-      profile?.dateOfBirth ?? '',
-      profile?.location ?? '',
-      profile?.timezone ?? '',
-      profile?.gender ?? '',
-      profile?.themePreference ?? '',
-      profile?.locale ?? '',
-    ].join('\u001F');
-
-    if (_lastProfileFormSignature == signature) {
-      return;
-    }
-
-    _lastProfileFormSignature = signature;
-    _fillProfileControllers(user);
-  }
-
-  void _fillProfileControllers(User user) {
-    final profile = user.profile;
-
-    _displayNameController.text = profile?.displayName ?? '';
-    _bioController.text = profile?.bio ?? '';
-    _phoneController.text = profile?.phone ?? '';
-    _dateOfBirthController.text = profile?.dateOfBirth ?? '';
-    _locationController.text = profile?.location ?? '';
-    _timezoneController.text = profile?.timezone ?? 'Asia/Jakarta';
-    _gender = _allowedValue(profile?.gender, const {
-      '',
-      'female',
-      'male',
-      'other',
-      'prefer_not_to_say',
-    }, '');
-    _themePreference = _allowedValue(profile?.themePreference, const {
-      'system',
-      'light',
-      'dark',
-    }, 'system');
-    _locale = _allowedValue(profile?.locale, const {'id', 'en'}, 'id');
-  }
-
-  Future<void> _saveProfile() async {
-    if (_isSaving) return;
-
-    final messenger = ScaffoldMessenger.of(context);
-    setState(() => _isSaving = true);
-
-    final result = await ref
-        .read(authProvider.notifier)
-        .updateProfile(
-          displayName: _displayNameController.text,
-          bio: _bioController.text,
-          phone: _phoneController.text,
-          dateOfBirth: _dateOfBirthController.text,
-          gender: _gender,
-          location: _locationController.text,
-          themePreference: _themePreference,
-          timezone: _timezoneController.text,
-          locale: _locale,
-        );
-
-    if (!mounted) return;
-    setState(() {
-      _isSaving = false;
-      if (result.isSuccess) {
-        final updatedUser = ref.read(userProvider);
-        if (updatedUser != null) {
-          _lastProfileFormSignature = null;
-          _hydrateProfileFormIfNeeded(updatedUser);
-        }
-      }
-    });
-
-    messenger.showSnackBar(SnackBar(content: Text(result.message)));
   }
 
   Future<void> _pickAvatar() async {
@@ -417,12 +300,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   void _startAffiliationEditing(User user) {
     final affiliation = user.affiliation;
 
-    _affiliationType = _allowedValue(
+    _affiliationType = profileOptionValue(
       affiliation?.type,
       _affiliationTypeOptions.keys.toSet(),
       'university',
     );
-    _studentIdType = _allowedValue(
+    _studentIdType = profileOptionValue(
       affiliation?.studentIdType,
       _identityTypeOptions.keys.toSet(),
       'nim',
@@ -477,31 +360,26 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     messenger.showSnackBar(SnackBar(content: Text(result.message)));
   }
 
-  Future<void> _updatePassword() async {
-    if (_isPasswordSaving) return;
+  Future<void> _requestPasswordReset() async {
+    final user = ref.read(userProvider);
+    if (_isRequestingPasswordReset || user == null) return;
 
-    final messenger = ScaffoldMessenger.of(context);
-    final router = GoRouter.of(context);
-    setState(() => _isPasswordSaving = true);
+    setState(() => _isRequestingPasswordReset = true);
 
     final result = await ref
         .read(authProvider.notifier)
-        .updatePassword(
-          currentPassword: _currentPasswordController.text,
-          password: _newPasswordController.text,
-          passwordConfirmation: _confirmPasswordController.text,
-        );
+        .requestPasswordReset(user.email);
 
     if (!mounted) return;
-    setState(() => _isPasswordSaving = false);
-    _currentPasswordController.clear();
-    _newPasswordController.clear();
-    _confirmPasswordController.clear();
+    setState(() => _isRequestingPasswordReset = false);
+    if (ref.read(userProvider)?.id != user.id) return;
 
-    messenger.showSnackBar(SnackBar(content: Text(result.message)));
-    if (result.isSuccess) {
-      router.go('/login');
-    }
+    final message = result.isSuccess
+        ? 'Permintaan diterima. Cek email akunmu untuk link ganti password.'
+        : result.message;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _confirmDeleteAccount() async {
@@ -571,21 +449,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 class _TitleBar extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback onRefresh;
-  final VoidCallback? onEdit;
-  final VoidCallback? onCancelEdit;
-  final bool isEditing;
 
-  const _TitleBar({
-    required this.onBack,
-    required this.onRefresh,
-    required this.onEdit,
-    required this.onCancelEdit,
-    required this.isEditing,
-  });
+  const _TitleBar({required this.onBack, required this.onRefresh});
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Row(
       children: [
@@ -604,13 +473,6 @@ class _TitleBar extends StatelessWidget {
         _CircleActionButton(icon: Icons.refresh_rounded, onTap: onRefresh),
         const SizedBox(width: 4),
         const AiAppBarAction(),
-        if (onEdit != null || onCancelEdit != null) ...[
-          const SizedBox(width: 8),
-          _CircleActionButton(
-            icon: isEditing ? Icons.close_rounded : Icons.edit_outlined,
-            onTap: isEditing ? onCancelEdit : onEdit,
-          ),
-        ],
       ],
     );
   }
@@ -631,7 +493,7 @@ class _AvatarActionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -654,330 +516,18 @@ class _AvatarActionCard extends StatelessWidget {
               ),
             ),
           ),
-          _SmallActionButton(
+          ProfileActionButton(
             label: 'Pilih',
             onTap: isBusy ? null : onPickAvatar,
           ),
           if (hasAvatar) ...[
             const SizedBox(width: 8),
-            _SmallActionButton(
+            ProfileActionButton(
               label: 'Hapus',
               isDanger: true,
               onTap: isBusy ? null : onDeleteAvatar,
             ),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-class _SmallActionButton extends StatelessWidget {
-  final String label;
-  final VoidCallback? onTap;
-  final bool isPrimary;
-  final bool isDanger;
-
-  const _SmallActionButton({
-    required this.label,
-    required this.onTap,
-    this.isPrimary = false,
-    this.isDanger = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
-    final disabled = onTap == null;
-    final background = isPrimary
-        ? palette.primary
-        : isDanger
-        ? palette.dangerSoft
-        : palette.subtle;
-    final foreground = isPrimary
-        ? Colors.white
-        : isDanger
-        ? const Color(0xFFE25555)
-        : palette.text;
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 160),
-          opacity: disabled ? 0.55 : 1,
-          child: Container(
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-            decoration: BoxDecoration(
-              color: background,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: isPrimary
-                    ? palette.primary
-                    : isDanger
-                    ? palette.dangerBorder
-                    : palette.border,
-              ),
-            ),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.plusJakartaSans(
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                color: foreground,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ProfileTextField extends StatelessWidget {
-  final String label;
-  final TextEditingController controller;
-  final String? hintText;
-  final int? maxLength;
-  final int maxLines;
-  final TextInputType? keyboardType;
-
-  const _ProfileTextField({
-    required this.label,
-    required this.controller,
-    this.hintText,
-    this.maxLength,
-    this.maxLines = 1,
-    this.keyboardType,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: TextField(
-        controller: controller,
-        maxLength: maxLength,
-        maxLines: maxLines,
-        keyboardType: keyboardType,
-        style: GoogleFonts.plusJakartaSans(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: palette.text,
-        ),
-        decoration: _fieldDecoration(context, label, hintText),
-      ),
-    );
-  }
-}
-
-class _ProfilePasswordField extends StatelessWidget {
-  final String label;
-  final TextEditingController controller;
-
-  const _ProfilePasswordField({required this.label, required this.controller});
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: TextField(
-        controller: controller,
-        obscureText: true,
-        enableSuggestions: false,
-        autocorrect: false,
-        style: GoogleFonts.plusJakartaSans(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: palette.text,
-        ),
-        decoration: _fieldDecoration(context, label, null),
-      ),
-    );
-  }
-}
-
-class _ProfileSelectField extends StatelessWidget {
-  final String label;
-  final String value;
-  final Map<String, String> items;
-  final ValueChanged<String?> onChanged;
-
-  const _ProfileSelectField({
-    required this.label,
-    required this.value,
-    required this.items,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: DropdownButtonFormField<String>(
-        initialValue: items.containsKey(value) ? value : items.keys.first,
-        isExpanded: true,
-        icon: const Icon(Icons.keyboard_arrow_down_rounded),
-        style: GoogleFonts.plusJakartaSans(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: palette.text,
-        ),
-        dropdownColor: palette.surface,
-        decoration: _fieldDecoration(context, label, null),
-        items: items.entries
-            .map(
-              (entry) => DropdownMenuItem<String>(
-                value: entry.key,
-                child: Text(
-                  entry.value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            )
-            .toList(),
-        onChanged: onChanged,
-      ),
-    );
-  }
-}
-
-class _ProfileEditSection extends StatelessWidget {
-  final bool isSaving;
-  final TextEditingController displayNameController;
-  final TextEditingController bioController;
-  final TextEditingController phoneController;
-  final TextEditingController dateOfBirthController;
-  final TextEditingController locationController;
-  final TextEditingController timezoneController;
-  final String gender;
-  final String themePreference;
-  final String locale;
-  final ValueChanged<String?> onGenderChanged;
-  final ValueChanged<String?> onThemeChanged;
-  final ValueChanged<String?> onLocaleChanged;
-  final VoidCallback onSave;
-
-  const _ProfileEditSection({
-    required this.isSaving,
-    required this.displayNameController,
-    required this.bioController,
-    required this.phoneController,
-    required this.dateOfBirthController,
-    required this.locationController,
-    required this.timezoneController,
-    required this.gender,
-    required this.themePreference,
-    required this.locale,
-    required this.onGenderChanged,
-    required this.onThemeChanged,
-    required this.onLocaleChanged,
-    required this.onSave,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: palette.surface,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: palette.cardShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Edit Profil',
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: palette.text,
-            ),
-          ),
-          const SizedBox(height: 14),
-          _ProfileTextField(
-            label: 'Nama tampilan',
-            controller: displayNameController,
-            maxLength: 100,
-          ),
-          _ProfileTextField(
-            label: 'Nomor kontak',
-            controller: phoneController,
-            maxLength: 30,
-            keyboardType: TextInputType.phone,
-          ),
-          _ProfileTextField(
-            label: 'Tanggal lahir',
-            controller: dateOfBirthController,
-            hintText: 'YYYY-MM-DD',
-            keyboardType: TextInputType.datetime,
-          ),
-          _ProfileSelectField(
-            label: 'Gender',
-            value: gender,
-            onChanged: onGenderChanged,
-            items: const {
-              '': 'Tidak diisi',
-              'female': 'Perempuan',
-              'male': 'Laki-laki',
-              'other': 'Lainnya',
-              'prefer_not_to_say': 'Pilih untuk tidak menyebutkan',
-            },
-          ),
-          _ProfileTextField(
-            label: 'Lokasi',
-            controller: locationController,
-            maxLength: 120,
-          ),
-          _ProfileSelectField(
-            label: 'Tema profil',
-            value: themePreference,
-            onChanged: onThemeChanged,
-            items: const {
-              'system': 'Ikuti perangkat',
-              'light': 'Light',
-              'dark': 'Dark',
-            },
-          ),
-          _ProfileTextField(
-            label: 'Zona waktu',
-            controller: timezoneController,
-            maxLength: 64,
-            hintText: 'Asia/Jakarta',
-          ),
-          _ProfileSelectField(
-            label: 'Bahasa',
-            value: locale,
-            onChanged: onLocaleChanged,
-            items: const {'id': 'Indonesia', 'en': 'English'},
-          ),
-          _ProfileTextField(
-            label: 'Bio singkat',
-            controller: bioController,
-            maxLength: 500,
-            maxLines: 4,
-          ),
-          const SizedBox(height: 8),
-          _SmallActionButton(
-            label: isSaving ? 'Menyimpan...' : 'Simpan profil',
-            isPrimary: true,
-            onTap: isSaving ? null : onSave,
-          ),
         ],
       ),
     );
@@ -1017,7 +567,7 @@ class _AffiliationSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
     final affiliation = user.affiliation;
     final pendingRequest = affiliation?.pendingRequest;
     final hasVerifiedAffiliation =
@@ -1070,14 +620,14 @@ class _AffiliationSection extends StatelessWidget {
               background: const Color(0xFFFFF7E6),
             ),
             const SizedBox(height: 10),
-            _SmallActionButton(
+            ProfileActionButton(
               label: isSaving ? 'Membatalkan...' : 'Batalkan pengajuan',
               isDanger: true,
               onTap: isSaving ? null : onCancelPending,
             ),
           ] else if (!isEditing) ...[
             const SizedBox(height: 12),
-            _SmallActionButton(
+            ProfileActionButton(
               label: hasVerifiedAffiliation
                   ? 'Ajukan pindah afiliasi'
                   : 'Ajukan afiliasi',
@@ -1087,24 +637,24 @@ class _AffiliationSection extends StatelessWidget {
           ],
           if (isEditing) ...[
             const SizedBox(height: 14),
-            _ProfileSelectField(
+            ProfileSelectField(
               label: 'Jenis afiliasi',
               value: affiliationType,
               items: _affiliationTypeOptions,
               onChanged: onTypeChanged,
             ),
-            _ProfileTextField(
+            ProfileTextField(
               label: 'Nama afiliasi',
               controller: affiliationNameController,
               maxLength: 160,
             ),
-            _ProfileSelectField(
+            ProfileSelectField(
               label: 'Tipe identitas',
               value: studentIdType,
               items: _identityTypeOptions,
               onChanged: onStudentIdTypeChanged,
             ),
-            _ProfileTextField(
+            ProfileTextField(
               label: 'Nomor identitas',
               controller: studentIdNumberController,
               maxLength: 64,
@@ -1112,14 +662,14 @@ class _AffiliationSection extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: _SmallActionButton(
+                  child: ProfileActionButton(
                     label: 'Batal',
                     onTap: isSaving ? null : onCancelForm,
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: _SmallActionButton(
+                  child: ProfileActionButton(
                     label: isSaving ? 'Mengirim...' : 'Submit',
                     isPrimary: true,
                     onTap: isSaving ? null : onSubmit,
@@ -1135,23 +685,17 @@ class _AffiliationSection extends StatelessWidget {
 }
 
 class _SecuritySection extends StatelessWidget {
-  final TextEditingController currentPasswordController;
-  final TextEditingController newPasswordController;
-  final TextEditingController confirmPasswordController;
-  final bool isSaving;
-  final VoidCallback onSubmit;
+  final bool isRequestingReset;
+  final VoidCallback onRequestReset;
 
   const _SecuritySection({
-    required this.currentPasswordController,
-    required this.newPasswordController,
-    required this.confirmPasswordController,
-    required this.isSaving,
-    required this.onSubmit,
+    required this.isRequestingReset,
+    required this.onRequestReset,
   });
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1173,7 +717,7 @@ class _SecuritySection extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            'Ubah password akan memutus token API, lalu kamu perlu login kembali.',
+            'Link untuk membuat password baru akan dikirim ke email akunmu.',
             style: GoogleFonts.plusJakartaSans(
               fontSize: 12,
               fontWeight: FontWeight.w600,
@@ -1181,23 +725,64 @@ class _SecuritySection extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
-          _ProfilePasswordField(
-            label: 'Password saat ini',
-            controller: currentPasswordController,
-          ),
-          _ProfilePasswordField(
-            label: 'Password baru',
-            controller: newPasswordController,
-          ),
-          _ProfilePasswordField(
-            label: 'Konfirmasi password baru',
-            controller: confirmPasswordController,
-          ),
-          const SizedBox(height: 4),
-          _SmallActionButton(
-            label: isSaving ? 'Menyimpan...' : 'Simpan password',
+          ProfileActionButton(
+            label: isRequestingReset
+                ? 'Mengirim...'
+                : 'Kirim link ganti password',
             isPrimary: true,
-            onTap: isSaving ? null : onSubmit,
+            onTap: isRequestingReset ? null : onRequestReset,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AiSettingsSection extends StatelessWidget {
+  const _AiSettingsSection({required this.onOpen});
+
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ProfilePalette.of(context);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: palette.cardShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Pengaturan AI',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: palette.text,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Lihat paket, pemakaian kuota, dan Bank Reset.',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: palette.muted,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Semantics(
+            container: true,
+            button: true,
+            child: ProfileActionButton(
+              label: 'Buka',
+              onTap: onOpen,
+              isPrimary: true,
+            ),
           ),
         ],
       ),
@@ -1216,7 +801,7 @@ class _DangerZoneSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1246,7 +831,7 @@ class _DangerZoneSection extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          _SmallActionButton(
+          ProfileActionButton(
             label: isDeleting ? 'Menghapus...' : 'Hapus akun',
             isDanger: true,
             onTap: isDeleting ? null : onDeleteAccount,
@@ -1316,14 +901,22 @@ class _InlineNotice extends StatelessWidget {
   }
 }
 
-class _ProfileHeaderCard extends StatelessWidget {
+class _ProfileHeaderCard extends ConsumerWidget {
   final User user;
 
   const _ProfileHeaderCard({required this.user});
 
   @override
-  Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = ProfilePalette.of(context);
+    final planName = ref.watch(aiPlanNameProvider(user.id)).valueOrNull;
+    final isDark = context.isDarkMode;
+    final badgeForeground = isDark
+        ? context.appOnPrimarySoft
+        : const Color(0xFF4B3FF2);
+    final badgeBackground = isDark
+        ? context.appPrimarySoft
+        : const Color(0xFFEDEBFF);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
@@ -1384,26 +977,40 @@ class _ProfileHeaderCard extends StatelessWidget {
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _StatusChip(
                       icon: Icons.person_rounded,
                       label: user.roleLabel,
-                      foreground: const Color(0xFF4B3FF2),
-                      background: const Color(0xFFEDEBFF),
+                      foreground: badgeForeground,
+                      background: badgeBackground,
                     ),
-                    _StatusChip(
-                      icon: user.hasVerifiedEmail
-                          ? Icons.verified_rounded
-                          : Icons.error_outline_rounded,
-                      label: user.hasVerifiedEmail
-                          ? 'Email aman'
-                          : 'Email belum valid',
-                      foreground: user.hasVerifiedEmail
-                          ? const Color(0xFF14804A)
-                          : const Color(0xFFB45309),
-                      background: user.hasVerifiedEmail
-                          ? const Color(0xFFE5F8ED)
-                          : const Color(0xFFFFF3DA),
+                    ActionChip(
+                      avatar: Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 14,
+                        color: badgeForeground,
+                      ),
+                      label: Text(
+                        planName == null ? 'Paket AI' : 'Paket $planName',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      labelStyle: GoogleFonts.plusJakartaSans(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: badgeForeground,
+                      ),
+                      shape: const StadiumBorder(),
+                      side: isDark
+                          ? BorderSide(
+                              color: badgeForeground.withValues(alpha: 0.4),
+                            )
+                          : BorderSide.none,
+                      backgroundColor: badgeBackground,
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Buka Pengaturan AI',
+                      onPressed: () => context.pushNamed('ai-settings'),
                     ),
                   ],
                 ),
@@ -1424,7 +1031,7 @@ class _InfoSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
@@ -1462,7 +1069,7 @@ class _InfoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 11),
@@ -1559,7 +1166,7 @@ class _LogoutButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Material(
       color: Colors.transparent,
@@ -1598,7 +1205,7 @@ class _EmptySessionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -1626,7 +1233,7 @@ class _CircleActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = _ProfilePalette.of(context);
+    final palette = ProfilePalette.of(context);
 
     return Material(
       color: palette.surface,
@@ -1720,126 +1327,4 @@ String _affiliationTypeLabel(String? value) {
 String _studentIdLabel(String? value) {
   final normalized = (value ?? '').trim().toUpperCase();
   return normalized.isEmpty ? 'Identitas' : normalized;
-}
-
-InputDecoration _fieldDecoration(
-  BuildContext context,
-  String label,
-  String? hintText,
-) {
-  final palette = _ProfilePalette.of(context);
-
-  return InputDecoration(
-    labelText: label,
-    hintText: hintText,
-    counterText: '',
-    filled: true,
-    fillColor: palette.fieldFill,
-    labelStyle: GoogleFonts.plusJakartaSans(
-      fontSize: 12,
-      fontWeight: FontWeight.w700,
-      color: palette.muted,
-    ),
-    hintStyle: GoogleFonts.plusJakartaSans(
-      fontSize: 12,
-      fontWeight: FontWeight.w600,
-      color: palette.placeholder,
-    ),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-    border: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(14),
-      borderSide: BorderSide(color: palette.border),
-    ),
-    enabledBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(14),
-      borderSide: BorderSide(color: palette.border),
-    ),
-    focusedBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(14),
-      borderSide: BorderSide(color: palette.primary, width: 1.4),
-    ),
-  );
-}
-
-class _ProfilePalette {
-  final Color background;
-  final Color surface;
-  final Color subtle;
-  final Color fieldFill;
-  final Color text;
-  final Color muted;
-  final Color placeholder;
-  final Color primary;
-  final Color border;
-  final Color icon;
-  final Color dangerSoft;
-  final Color dangerBorder;
-  final List<BoxShadow> cardShadow;
-
-  const _ProfilePalette({
-    required this.background,
-    required this.surface,
-    required this.subtle,
-    required this.fieldFill,
-    required this.text,
-    required this.muted,
-    required this.placeholder,
-    required this.primary,
-    required this.border,
-    required this.icon,
-    required this.dangerSoft,
-    required this.dangerBorder,
-    required this.cardShadow,
-  });
-
-  factory _ProfilePalette.of(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-
-    if (isDark) {
-      return _ProfilePalette(
-        background: theme.scaffoldBackgroundColor,
-        surface: scheme.surface,
-        subtle: const Color(0xFF1E293B),
-        fieldFill: const Color(0xFF0F172A),
-        text: const Color(0xFFF8FAFC),
-        muted: const Color(0xFF94A3B8),
-        placeholder: const Color(0xFF64748B),
-        primary: scheme.primary,
-        border: const Color(0xFF334155),
-        icon: const Color(0xFFCBD5E1),
-        dangerSoft: const Color(0xFF3F1D2B),
-        dangerBorder: const Color(0xFF7F1D1D),
-        cardShadow: const [],
-      );
-    }
-
-    return _ProfilePalette(
-      background: theme.scaffoldBackgroundColor,
-      surface: scheme.surface,
-      subtle: const Color(0xFFF5F4FA),
-      fieldFill: const Color(0xFFF8F7FC),
-      text: const Color(0xFF211C31),
-      muted: const Color(0xFF7A819C),
-      placeholder: const Color(0xFF9DA3B8),
-      primary: scheme.primary,
-      border: const Color(0xFFE7E3F3),
-      icon: const Color(0xFF565C75),
-      dangerSoft: const Color(0xFFFFF1F2),
-      dangerBorder: const Color(0xFFFFD4D4),
-      cardShadow: const [
-        BoxShadow(
-          color: Color(0x0F0F172A),
-          blurRadius: 14,
-          offset: Offset(0, 6),
-        ),
-      ],
-    );
-  }
-}
-
-String _allowedValue(String? value, Set<String> allowed, String fallback) {
-  final normalized = value?.trim() ?? '';
-  return allowed.contains(normalized) ? normalized : fallback;
 }

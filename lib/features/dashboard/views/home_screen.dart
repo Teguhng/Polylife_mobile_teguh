@@ -76,7 +76,7 @@ class HomeScreen extends ConsumerWidget {
         ref.read(jadwalProvider.notifier).load(),
         ref.read(todoProvider.notifier).load(),
         ref.read(catatanProvider.notifier).fetchCatatan(),
-        ref.read(pengumumanProvider.notifier).fetchPengumuman(),
+        ref.read(pengumumanProvider.notifier).fetchPengumuman(force: true),
         ref
             .read(upcomingReminderProvider.notifier)
             .fetchReminder(showLoader: false, force: true),
@@ -597,6 +597,13 @@ class _TodayScheduleEntryCard extends StatelessWidget {
     final isRunning = status.label == 'BERLANGSUNG';
     final cardColor = isRunning ? context.appPrimarySoft : context.appSurface;
     final borderColor = isRunning ? context.appPrimary : context.appBorder;
+    final iconTone = context.isDarkMode
+        ? context.appDarkAccent(
+            entry.item.type == JadwalType.tugas
+                ? entry.iconBackground
+                : entry.iconColor,
+          )
+        : (background: entry.iconBackground, foreground: entry.iconColor);
 
     return Material(
       color: Colors.transparent,
@@ -617,10 +624,10 @@ class _TodayScheduleEntryCard extends StatelessWidget {
                 height: 52,
                 width: 52,
                 decoration: BoxDecoration(
-                  color: entry.iconBackground,
+                  color: iconTone.background,
                   borderRadius: BorderRadius.circular(15),
                 ),
-                child: Icon(entry.icon, color: entry.iconColor, size: 26),
+                child: Icon(entry.icon, color: iconTone.foreground, size: 26),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -709,7 +716,7 @@ class _AnimatedScheduleStatusBadgeState
   @override
   void initState() {
     super.initState();
-    _startTicker();
+    _syncTicker();
   }
 
   @override
@@ -718,23 +725,42 @@ class _AnimatedScheduleStatusBadgeState
     if (oldWidget.entry.effectiveStartAt != widget.entry.effectiveStartAt ||
         oldWidget.entry.effectiveEndAt != widget.entry.effectiveEndAt) {
       _showCountdown = false;
-      _restartTicker();
+      _syncTicker();
     }
   }
 
-  void _startTicker() {
-    _timer?.cancel();
+  bool _needsCountdownTicker() {
+    final now = DateTime.now();
+    final status = _homeScheduleStatus(widget.entry, now);
+    final isRunning = status.label == 'BERLANGSUNG';
+    final isUpcomingSoon =
+        status.label == 'MENDATANG' &&
+        widget.entry.effectiveStartAt.isAfter(now) &&
+        widget.entry.effectiveStartAt.difference(now).inMinutes < 31;
+    return isRunning || isUpcomingSoon;
+  }
+
+  void _syncTicker() {
+    if (!_needsCountdownTicker()) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    if (_timer != null) return;
     _timer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted) return;
+      if (!_needsCountdownTicker()) {
+        _timer?.cancel();
+        _timer = null;
+        if (_showCountdown) {
+          setState(() => _showCountdown = false);
+        }
+        return;
+      }
       setState(() {
         _showCountdown = !_showCountdown;
       });
     });
-  }
-
-  void _restartTicker() {
-    _timer?.cancel();
-    _startTicker();
   }
 
   @override
@@ -758,12 +784,17 @@ class _AnimatedScheduleStatusBadgeState
     final displayLabel = (isRunning || isUpcomingSoon) && _showCountdown
         ? countdownLabel
         : status.label;
-    final backgroundColor = isUpcomingSoon
-        ? const Color(0xFFFFEEF1)
-        : status.backgroundColor;
-    final foregroundColor = isUpcomingSoon
-        ? const Color(0xFFE25555)
-        : status.foregroundColor;
+    final (backgroundColor, foregroundColor) = context.isDarkMode
+        ? switch (status.label) {
+            'SELESAI' => (context.appSuccessSoft, context.appSuccess),
+            'BERLANGSUNG' => (context.appPrimarySoft, context.appOnPrimarySoft),
+            _ when isUpcomingSoon => (context.appDangerSoft, context.appDanger),
+            _ => (context.appSubtle, context.appMuted),
+          }
+        : (
+            isUpcomingSoon ? const Color(0xFFFFEEF1) : status.backgroundColor,
+            isUpcomingSoon ? const Color(0xFFE25555) : status.foregroundColor,
+          );
 
     return AnimatedOpacity(
       duration: const Duration(milliseconds: 420),
@@ -840,12 +871,16 @@ class _CampusHighlightCard extends StatelessWidget {
             height: 48,
             width: 48,
             decoration: BoxDecoration(
-              color: const Color(0xFFF0EEFF),
+              color: context.isDarkMode
+                  ? context.appPrimarySoft
+                  : const Color(0xFFF0EEFF),
               borderRadius: BorderRadius.circular(14),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.explore_outlined,
-              color: Color(0xFF4E44F2),
+              color: context.isDarkMode
+                  ? context.appOnPrimarySoft
+                  : const Color(0xFF4E44F2),
               size: 24,
             ),
           ),

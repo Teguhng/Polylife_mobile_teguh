@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:mobile_ver/core/config/app_mode.dart';
+import 'package:mobile_ver/core/sync/cache_first_list_loader.dart';
 import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
 import 'package:mobile_ver/features/todo/models/todo_item.dart';
 import 'package:mobile_ver/features/todo/repositories/api_todo_repository.dart';
@@ -72,6 +73,23 @@ class TodoState {
 class TodoNotifier extends StateNotifier<TodoState> {
   final TodoRepository _repository;
   final TodoProgressService _progressService;
+  late final _loader = CacheFirstListLoader<TodoItem>(
+    fetchAll: _repository.fetchAll,
+    cache: switch (_repository) {
+      SyncListCache<TodoItem> cache => cache,
+      _ => null,
+    },
+    isActive: () => mounted,
+    onStart: () => state = state.copyWith(
+      isLoading: _repository is! SyncListCache<TodoItem> || state.isLoading,
+      clearError: true,
+    ),
+    onData: _setItems,
+    onError: () => state = state.copyWith(
+      isLoading: false,
+      errorMessage: 'Gagal memuat daftar tugas.',
+    ),
+  );
 
   TodoNotifier({
     TodoRepository? repository,
@@ -82,19 +100,7 @@ class TodoNotifier extends StateNotifier<TodoState> {
     load();
   }
 
-  Future<void> load() async {
-    state = state.copyWith(isLoading: true, clearError: true);
-
-    try {
-      final rows = await _repository.fetchAll();
-      _setItems(rows);
-    } catch (_) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: 'Gagal memuat daftar tugas.',
-      );
-    }
-  }
+  Future<void> load() => _loader.load();
 
   Future<TodoActionResult> createTask(TodoInput input) async {
     final title = input.title.trim();
@@ -117,11 +123,12 @@ class TodoNotifier extends StateNotifier<TodoState> {
 
     try {
       await _repository.create(item);
-      final rows = await _repository.fetchAll();
-      _setItems(rows);
+      await _loader.reloadAfterWrite(refresh: true);
       return const TodoActionResult(success: true);
     } catch (_) {
-      state = state.copyWith(errorMessage: 'Gagal menambah tugas.');
+      if (mounted) {
+        state = state.copyWith(errorMessage: 'Gagal menambah tugas.');
+      }
       return const TodoActionResult(
         success: false,
         message: 'Gagal menambah tugas.',
@@ -133,20 +140,22 @@ class TodoNotifier extends StateNotifier<TodoState> {
     try {
       final updated = item.copyWith(completed: !item.completed);
       await _repository.update(updated);
-      final rows = await _repository.fetchAll();
-      _setItems(rows);
+      await _loader.reloadAfterWrite(refresh: true);
     } catch (_) {
-      state = state.copyWith(errorMessage: 'Gagal memperbarui status tugas.');
+      if (mounted) {
+        state = state.copyWith(errorMessage: 'Gagal memperbarui status tugas.');
+      }
     }
   }
 
   Future<void> deleteTask(int id) async {
     try {
       await _repository.delete(id);
-      final rows = await _repository.fetchAll();
-      _setItems(rows);
+      await _loader.reloadAfterWrite(refresh: true);
     } catch (_) {
-      state = state.copyWith(errorMessage: 'Gagal menghapus tugas.');
+      if (mounted) {
+        state = state.copyWith(errorMessage: 'Gagal menghapus tugas.');
+      }
     }
   }
 
@@ -172,12 +181,12 @@ class TodoNotifier extends StateNotifier<TodoState> {
 }
 
 final todoProvider = StateNotifierProvider<TodoNotifier, TodoState>((ref) {
-  final user = ref.watch(userProvider);
+  final userId = ref.watch(userProvider.select((u) => u?.id));
   return TodoNotifier(
     repository: AppMode.uiOnly
         ? InMemoryTodoRepository()
-        : user == null
+        : userId == null
         ? ApiTodoRepository()
-        : OfflineFirstTodoRepository(userId: user.id),
+        : OfflineFirstTodoRepository(userId: userId),
   );
 });

@@ -5,7 +5,12 @@ class AppTheme {
   static const Color primaryColor = Color(0xFF4F46E5);
   static const Color secondaryColor = Color(0xFF10B981);
 
-  static ThemeData get lightTheme {
+  static ThemeData? _lightTheme;
+  static ThemeData? _darkTheme;
+
+  static ThemeData get lightTheme => _lightTheme ??= _buildLightTheme();
+
+  static ThemeData _buildLightTheme() {
     final colorScheme = ColorScheme.fromSeed(
       seedColor: primaryColor,
       primary: primaryColor,
@@ -73,7 +78,9 @@ class AppTheme {
     );
   }
 
-  static ThemeData get darkTheme {
+  static ThemeData get darkTheme => _darkTheme ??= _buildDarkTheme();
+
+  static ThemeData _buildDarkTheme() {
     final colorScheme = ColorScheme.fromSeed(
       seedColor: primaryColor,
       primary: const Color(0xFF7C74FF),

@@ -84,6 +84,18 @@ class ApiConfig {
     return '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
   }
 
+  static bool isSameOriginAsApi(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return false;
+    }
+
+    final api = endpointUri('/');
+    return uri.scheme.toLowerCase() == api.scheme.toLowerCase() &&
+        uri.host.toLowerCase() == api.host.toLowerCase() &&
+        uri.port == api.port;
+  }
+
   static String get _validatedBaseUrl {
     final candidate = _configuredBaseUrl.trim();
     if (candidate.isEmpty) {

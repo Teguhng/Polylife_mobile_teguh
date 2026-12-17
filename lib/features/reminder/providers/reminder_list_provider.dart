@@ -3,13 +3,16 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:mobile_ver/core/utils/local_date_time.dart';
 import 'package:mobile_ver/core/config/app_mode.dart';
 import 'package:mobile_ver/core/database/app_database.dart';
 import 'package:mobile_ver/core/network/api_client.dart';
 import 'package:mobile_ver/core/notifications/reminder_notification_service.dart';
 import 'package:mobile_ver/core/sync/sync_models.dart';
+import 'package:mobile_ver/core/sync/sync_outbox_manager.dart';
 import 'package:mobile_ver/core/sync/sync_service.dart';
 import 'package:mobile_ver/core/sync/sync_uuid.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
 import 'package:mobile_ver/features/reminder/models/reminder_list_item.dart';
 import 'package:mobile_ver/features/reminder/models/reminder_target_option.dart';
@@ -84,6 +87,15 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
     }
 
     if (userId > 0) {
+      final localItems = await _readLocalReminders();
+      if (localItems.isNotEmpty) {
+        state = state.copyWith(
+          isLoading: false,
+          items: localItems,
+          clearError: true,
+        );
+      }
+
       try {
         await const SyncService().syncNow(userId);
         final items = await _readLocalReminders();
@@ -94,7 +106,7 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
         );
         unawaited(ReminderNotificationService.instance.scheduleAll(items));
       } catch (_) {
-        final items = await _readLocalReminders();
+        final items = localItems.isNotEmpty ? localItems : await _readLocalReminders();
         state = state.copyWith(
           isLoading: false,
           items: items,
@@ -175,7 +187,6 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
     );
     final localUuid = SyncUuid.v4();
     final localIntId = _localId(localUuid);
-    final operationId = SyncUuid.v4();
     final now = DateTime.now().toIso8601String();
     final payload = _toPayload(
       targetType: target.key,
@@ -219,16 +230,17 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
         'updated_at': now,
         'dirty_at': now,
       });
-      await SyncService.enqueue(
+      await SyncOutboxManager.enqueueUpsert(
         txn,
-        operationId: operationId,
         userId: userId,
         entityType: 'reminder',
         entityLocalUuid: localUuid,
         entityServerId: null,
-        action: 'create',
+        currentSyncStatus: SyncStatus.pendingCreate.wireName,
+        requestedAction: 'create',
         payload: payload,
         baseServerVersion: null,
+        now: now,
       );
     });
 
@@ -256,30 +268,38 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
       return _deleteViaApi(id);
     }
 
-    final row = await _findLocalRowById(id);
-    if (row == null) {
-      return false;
-    }
-
-    final reminderToCancel = _fromRow(row);
-    final localUuid = row['local_uuid']?.toString() ?? '';
-    final serverId = (row['server_id'] as num?)?.toInt();
-    final serverVersion = (row['server_version'] as num?)?.toInt() ?? 0;
-    final currentStatus =
-        row['sync_status']?.toString() ?? SyncStatus.synced.wireName;
     final now = DateTime.now().toIso8601String();
+    ReminderListItem? reminderToCancel;
 
     await AppDatabase.instance.transaction((txn) async {
-      if (currentStatus == SyncStatus.pendingCreate.wireName) {
+      final row = await _findLocalRowByIdInTxn(txn, id);
+      if (row == null) {
+        return;
+      }
+
+      reminderToCancel = _fromRow(row);
+      final localUuid = row['local_uuid']?.toString() ?? '';
+      final serverId = (row['server_id'] as num?)?.toInt();
+      final serverVersion = (row['server_version'] as num?)?.toInt() ?? 0;
+      final currentStatus =
+          row['sync_status']?.toString() ?? SyncStatus.synced.wireName;
+
+      final shouldHardDelete = await SyncOutboxManager.enqueueDelete(
+        txn,
+        userId: userId,
+        entityType: 'reminder',
+        entityLocalUuid: localUuid,
+        entityServerId: serverId,
+        currentSyncStatus: currentStatus,
+        baseServerVersion: serverVersion,
+        now: now,
+      );
+
+      if (shouldHardDelete) {
         await txn.delete(
           'reminder_local',
           where: 'local_uuid = ?',
           whereArgs: [localUuid],
-        );
-        await txn.delete(
-          'sync_outbox',
-          where: 'entity_local_uuid = ? AND entity_type = ?',
-          whereArgs: [localUuid, 'reminder'],
         );
       } else {
         await txn.update(
@@ -293,22 +313,15 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
           where: 'local_uuid = ?',
           whereArgs: [localUuid],
         );
-        await SyncService.enqueue(
-          txn,
-          operationId: SyncUuid.v4(),
-          userId: userId,
-          entityType: 'reminder',
-          entityLocalUuid: localUuid,
-          entityServerId: serverId,
-          action: 'delete',
-          payload: const <String, dynamic>{},
-          baseServerVersion: serverId == null ? null : serverVersion,
-        );
       }
     });
 
+    if (reminderToCancel == null) {
+      return false;
+    }
+
     unawaited(const SyncService().pushPending(userId));
-    unawaited(ReminderNotificationService.instance.cancel(reminderToCancel));
+    unawaited(ReminderNotificationService.instance.cancel(reminderToCancel!));
     state = state.copyWith(
       items: await _readLocalReminders(),
       clearError: true,
@@ -497,8 +510,10 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
     }
   }
 
-  Future<Map<String, Object?>?> _findLocalRowById(int id) async {
-    final db = await AppDatabase.instance.database;
+  Future<Map<String, Object?>?> _findLocalRowByIdInTxn(
+    DatabaseExecutor db,
+    int id,
+  ) async {
     final rows = await db.query(
       'reminder_local',
       where: 'user_id = ? AND (server_id = ? OR local_int_id = ?)',
@@ -512,9 +527,7 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
   ReminderListItem _fromRow(Map<String, Object?> row) {
     final localUuid = row['local_uuid']?.toString() ?? '';
     final serverId = (row['server_id'] as num?)?.toInt();
-    final scheduledAt = DateTime.tryParse(
-      row['scheduled_at']?.toString() ?? '',
-    );
+    final scheduledAt = parseLocalDateTime(row['scheduled_at']);
 
     return ReminderListItem(
       id:
@@ -575,16 +588,12 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
     required DateTime scheduledAt,
     required bool active,
   }) {
-    final payload = <String, dynamic>{
+    return <String, dynamic>{
       'reminder_target': targetType,
       '${targetType}_id': targetServerId,
-      'waktu_reminder': scheduledAt.toIso8601String(),
+      'waktu_reminder': toLocalWallClock(scheduledAt).toIso8601String(),
+      'aktif': active,
     };
-    if (active) {
-      payload['aktif'] = true;
-    }
-
-    return payload;
   }
 
   String _destinationForTarget(String targetType) {
@@ -594,12 +603,12 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
   }
 
   String _scheduledLabel(DateTime date) {
-    return DateFormat("EEEE, dd MMMM yyyy - HH:mm", 'id_ID').format(date);
+    return DateFormat("EEEE, dd MMMM yyyy - HH:mm", 'id_ID').format(date.toLocal());
   }
 
   String _jadwalOptionLabel(Map<String, Object?> row) {
     final title = row['title']?.toString().trim() ?? '';
-    final startAt = DateTime.tryParse(row['start_at']?.toString() ?? '');
+    final startAt = parseLocalDateTime(row['start_at']);
     if (startAt == null) {
       return title.isEmpty ? 'Agenda' : title;
     }
@@ -621,6 +630,6 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
 
 final reminderListProvider =
     StateNotifierProvider<ReminderListNotifier, ReminderListState>((ref) {
-      final user = ref.watch(userProvider);
-      return ReminderListNotifier(userId: user?.id ?? 0);
+      final userId = ref.watch(userProvider.select((u) => u?.id ?? 0));
+      return ReminderListNotifier(userId: userId);
     });

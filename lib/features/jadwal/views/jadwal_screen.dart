@@ -857,7 +857,7 @@ class _AgendaArticleCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visual = _agendaVisual(item);
+    final visual = _agendaVisual(context, item);
     final matchedMatkuls = [..._resolveMatkulsForDate(item, selectedDate)]
       ..sort((a, b) => _compareMatkulPreviewsByTime(a, b));
     final primaryMatkul = matchedMatkuls.isNotEmpty
@@ -1026,6 +1026,9 @@ class _AgendaMatkulPreviewTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = _parseAgendaAccent(preview.warnaLabel, defaultAccent);
+    final badge = context.isDarkMode
+        ? context.appDarkAccent(accent)
+        : (background: accent.withValues(alpha: 0.14), foreground: accent);
     final startTime = _startTimeFromLabel(preview.timeLabel) ?? '--:--';
     final durationText = _durationFromTimeLabel(preview.timeLabel);
 
@@ -1099,7 +1102,7 @@ class _AgendaMatkulPreviewTile extends StatelessWidget {
                                 vertical: 5,
                               ),
                               decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.14),
+                                color: badge.background,
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Text(
@@ -1107,7 +1110,7 @@ class _AgendaMatkulPreviewTile extends StatelessWidget {
                                 style: GoogleFonts.plusJakartaSans(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w800,
-                                  color: accent,
+                                  color: badge.foreground,
                                   letterSpacing: 0.4,
                                 ),
                               ),
@@ -1255,7 +1258,7 @@ class _CompactAgendaListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visual = _agendaVisual(item);
+    final visual = _agendaVisual(context, item);
 
     return Material(
       color: Colors.transparent,
@@ -1459,47 +1462,51 @@ Color _typeColor(JadwalType? type) {
   }
 }
 
-_AgendaVisual _agendaVisual(JadwalItem item) {
+_AgendaVisual _agendaVisual(BuildContext context, JadwalItem item) {
+  final isDark = context.isDarkMode;
   switch (item.type) {
     case JadwalType.kuliah:
-      return const _AgendaVisual(
-        accent: Color(0xFF4F46E5),
-        cardBackground: Color(0xFFF3F2FF),
+      return _AgendaVisual(
+        accent: const Color(0xFF4F46E5),
+        cardBackground: const Color(0xFFF3F2FF),
         badgeLabel: 'MATKUL',
-        badgeBackground: Color(0xFFDCD9FF),
-        badgeForeground: Color(0xFF5A50E8),
+        badgeBackground: isDark
+            ? context.appPrimarySoft
+            : const Color(0xFFDCD9FF),
+        badgeForeground: isDark
+            ? context.appOnPrimarySoft
+            : const Color(0xFF5A50E8),
       );
     case JadwalType.ujian:
-      return const _AgendaVisual(
-        accent: Color(0xFFF43F5E),
-        cardBackground: Color(0xFFFFF1F4),
+      return _AgendaVisual(
+        accent: const Color(0xFFF43F5E),
+        cardBackground: const Color(0xFFFFF1F4),
         badgeLabel: 'UTS/UAS',
-        badgeBackground: Color(0xFFFFD8E1),
-        badgeForeground: Color(0xFFE11D48),
+        badgeBackground: isDark
+            ? context.appDangerSoft
+            : const Color(0xFFFFD8E1),
+        badgeForeground: isDark ? context.appDanger : const Color(0xFFE11D48),
       );
     case JadwalType.personal:
-      return const _AgendaVisual(
-        accent: Color(0xFF10B981),
-        cardBackground: Color(0xFFECFDF3),
+      return _AgendaVisual(
+        accent: const Color(0xFF10B981),
+        cardBackground: const Color(0xFFECFDF3),
         badgeLabel: 'PERSONAL',
-        badgeBackground: Color(0xFFD6FAE8),
-        badgeForeground: Color(0xFF0E9F6E),
+        badgeBackground: isDark
+            ? context.appSuccessSoft
+            : const Color(0xFFD6FAE8),
+        badgeForeground: isDark ? context.appSuccess : const Color(0xFF0E9F6E),
       );
     case JadwalType.rapat:
-      return const _AgendaVisual(
-        accent: Color(0xFFF59E0B),
-        cardBackground: Color(0xFFFFF8EB),
-        badgeLabel: 'KEGIATAN',
-        badgeBackground: Color(0xFFFFE9BF),
-        badgeForeground: Color(0xFFDD8B00),
-      );
     case JadwalType.tugas:
-      return const _AgendaVisual(
-        accent: Color(0xFFF59E0B),
-        cardBackground: Color(0xFFFFF8EB),
+      return _AgendaVisual(
+        accent: const Color(0xFFF59E0B),
+        cardBackground: const Color(0xFFFFF8EB),
         badgeLabel: 'KEGIATAN',
-        badgeBackground: Color(0xFFFFE9BF),
-        badgeForeground: Color(0xFFDD8B00),
+        badgeBackground: isDark
+            ? context.appWarningSoft
+            : const Color(0xFFFFE9BF),
+        badgeForeground: isDark ? context.appWarning : const Color(0xFFDD8B00),
       );
   }
 }

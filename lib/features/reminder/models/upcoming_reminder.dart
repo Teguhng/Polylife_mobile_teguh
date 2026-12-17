@@ -1,3 +1,5 @@
+import 'package:mobile_ver/core/utils/local_date_time.dart';
+
 class UpcomingReminder {
   final int id;
   final String title;
@@ -24,7 +26,7 @@ class UpcomingReminder {
       id: _toInt(json['id']),
       title: json['title']?.toString() ?? 'Reminder',
       targetType: json['target_type']?.toString() ?? 'reminder',
-      scheduledAt: DateTime.tryParse(json['scheduled_at']?.toString() ?? ''),
+      scheduledAt: parseLocalDateTime(json['scheduled_at']),
       scheduledLabel: json['scheduled_label']?.toString() ?? '',
       relativeLabel: json['relative_label']?.toString() ?? '',
       timeLeftText: json['time_left_text']?.toString() ?? '',

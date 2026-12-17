@@ -6,6 +6,7 @@ import 'package:mobile_ver/core/config/app_mode.dart';
 import 'package:mobile_ver/core/database/app_database.dart';
 import 'package:mobile_ver/core/network/api_client.dart';
 import 'package:mobile_ver/core/sync/sync_models.dart';
+import 'package:mobile_ver/core/sync/sync_outbox_manager.dart';
 import 'package:mobile_ver/core/sync/sync_service.dart';
 import 'package:mobile_ver/core/sync/sync_uuid.dart';
 import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
@@ -127,7 +128,7 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
     }
 
     if (userId > 0) {
-      unawaited(const SyncService().syncNow(userId));
+      await const SyncService().syncNow(userId);
       final db = await AppDatabase.instance.database;
       final rows = await db.query(
         'keuangan_local',
@@ -203,7 +204,18 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
 
     if (userId > 0) {
       try {
-        unawaited(const SyncService().syncNow(userId));
+        final localItems = await _readLocalMonth(selectedMonth);
+        final localOptions = await _localMonthOptions(selectedMonth);
+        state = state.copyWith(
+          isLoading: false,
+          items: localItems,
+          summary: _buildSummary(localItems),
+          selectedMonth: selectedMonth,
+          monthOptions: localOptions,
+          clearError: true,
+        );
+
+        await const SyncService().syncNow(userId);
         final items = await _readLocalMonth(selectedMonth);
         final options = await _localMonthOptions(selectedMonth);
         state = state.copyWith(
@@ -386,7 +398,7 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
     }
 
     if (userId > 0) {
-      await _upsertLocalTransaction(
+      final saved = await _upsertLocalTransaction(
         id: id,
         jenis: jenis,
         kategori: kategori,
@@ -395,6 +407,7 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
         tanggal: tanggal,
         action: 'update',
       );
+      if (!saved) return false;
       await fetchKeuangan(bulan: state.selectedMonth, showLoader: false);
       return true;
     }
@@ -579,7 +592,7 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
         .toList();
   }
 
-  Future<void> _upsertLocalTransaction({
+  Future<bool> _upsertLocalTransaction({
     required int? id,
     required String jenis,
     required String kategori,
@@ -588,19 +601,6 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
     required DateTime tanggal,
     required String action,
   }) async {
-    final existing = id == null ? null : await _findLocalRow(id);
-    final localUuid = existing?['local_uuid']?.toString() ?? SyncUuid.v4();
-    final localIntId = existing == null
-        ? _localId(localUuid)
-        : (existing['local_int_id'] as num?)?.toInt() ?? _localId(localUuid);
-    final serverId = (existing?['server_id'] as num?)?.toInt();
-    final serverVersion = (existing?['server_version'] as num?)?.toInt() ?? 0;
-    final currentStatus =
-        existing?['sync_status']?.toString() ?? SyncStatus.synced.wireName;
-    final nextStatus =
-        currentStatus == SyncStatus.pendingCreate.wireName || action == 'create'
-        ? SyncStatus.pendingCreate.wireName
-        : SyncStatus.pendingUpdate.wireName;
     final now = DateTime.now().toIso8601String();
     final payload = {
       'jenis': jenis,
@@ -610,7 +610,27 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
       'tanggal': _dateKey(tanggal),
     };
 
-    await AppDatabase.instance.transaction((txn) async {
+    final saved = await AppDatabase.instance.transaction((txn) async {
+      final existing = id == null ? null : await _findLocalRowInTxn(txn, id);
+      if (action == 'update' &&
+          (existing == null || existing['deleted_locally'] == 1)) {
+        return false;
+      }
+      final localUuid = existing?['local_uuid']?.toString() ?? SyncUuid.v4();
+      final localIntId = existing == null
+          ? _localId(localUuid)
+          : (existing['local_int_id'] as num?)?.toInt() ?? _localId(localUuid);
+      final serverId = (existing?['server_id'] as num?)?.toInt();
+      final serverVersion = (existing?['server_version'] as num?)?.toInt() ?? 0;
+      final currentStatus =
+          existing?['sync_status']?.toString() ?? SyncStatus.synced.wireName;
+      final nextStatus =
+          currentStatus == SyncStatus.pendingCreate.wireName ||
+              action == 'create' ||
+              serverId == null
+          ? SyncStatus.pendingCreate.wireName
+          : SyncStatus.pendingUpdate.wireName;
+
       await txn.insert('keuangan_local', {
         'local_uuid': localUuid,
         'local_int_id': localIntId,
@@ -631,59 +651,68 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
         'dirty_at': now,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
 
-      if (currentStatus == SyncStatus.pendingCreate.wireName &&
-          action != 'create') {
-        await txn.update(
-          'sync_outbox',
-          {
-            'payload_json': jsonEncode(payload),
-            'updated_at': now,
-            'status': 'pending',
-          },
-          where: 'entity_local_uuid = ? AND entity_type = ? AND action = ?',
-          whereArgs: [localUuid, 'keuangan', 'create'],
-        );
-      } else {
-        await SyncService.enqueue(
-          txn,
-          operationId: SyncUuid.v4(),
-          userId: userId,
-          entityType: 'keuangan',
-          entityLocalUuid: localUuid,
-          entityServerId: serverId,
-          action:
-              currentStatus == SyncStatus.pendingCreate.wireName ||
-                  action == 'create'
-              ? 'create'
-              : 'update',
-          payload: payload,
-          baseServerVersion: serverId == null ? null : serverVersion,
-        );
-      }
+      await SyncOutboxManager.enqueueUpsert(
+        txn,
+        userId: userId,
+        entityType: 'keuangan',
+        entityLocalUuid: localUuid,
+        entityServerId: serverId,
+        currentSyncStatus: currentStatus,
+        requestedAction: action,
+        payload: payload,
+        baseServerVersion: serverVersion,
+        now: now,
+      );
+      return true;
     });
 
-    unawaited(const SyncService().pushPending(userId));
+    if (saved) unawaited(const SyncService().pushPending(userId));
+    return saved;
   }
 
   Future<void> _deleteLocal(Map<String, Object?> row) async {
-    final localUuid = row['local_uuid']?.toString() ?? '';
-    final serverId = (row['server_id'] as num?)?.toInt();
-    final serverVersion = (row['server_version'] as num?)?.toInt() ?? 0;
-    final currentStatus =
-        row['sync_status']?.toString() ?? SyncStatus.synced.wireName;
+    final targetId =
+        (row['server_id'] as num?)?.toInt() ??
+        (row['local_int_id'] as num?)?.toInt() ??
+        0;
+    final fallbackUuid = row['local_uuid']?.toString() ?? '';
     final now = DateTime.now().toIso8601String();
 
     await AppDatabase.instance.transaction((txn) async {
-      if (currentStatus == SyncStatus.pendingCreate.wireName) {
+      final latest =
+          await _findLocalRowInTxn(txn, targetId) ??
+          (fallbackUuid.isEmpty
+              ? row
+              : (await txn.query(
+                      'keuangan_local',
+                      where: 'user_id = ? AND local_uuid = ?',
+                      whereArgs: [userId, fallbackUuid],
+                      limit: 1,
+                    ))
+                    .firstOrNull ??
+                row);
+      final localUuid = latest['local_uuid']?.toString() ?? '';
+      final serverId = (latest['server_id'] as num?)?.toInt();
+      final serverVersion = (latest['server_version'] as num?)?.toInt() ?? 0;
+      final currentStatus =
+          latest['sync_status']?.toString() ?? SyncStatus.synced.wireName;
+
+      final shouldHardDelete = await SyncOutboxManager.enqueueDelete(
+        txn,
+        userId: userId,
+        entityType: 'keuangan',
+        entityLocalUuid: localUuid,
+        entityServerId: serverId,
+        currentSyncStatus: currentStatus,
+        baseServerVersion: serverVersion,
+        now: now,
+      );
+
+      if (shouldHardDelete) {
         await txn.delete(
           'keuangan_local',
           where: 'local_uuid = ?',
           whereArgs: [localUuid],
-        );
-        await txn.delete(
-          'sync_outbox',
-          where: 'entity_local_uuid = ? AND entity_type = ?',
-          whereArgs: [localUuid, 'keuangan'],
         );
       } else {
         await txn.update(
@@ -697,22 +726,23 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
           where: 'local_uuid = ?',
           whereArgs: [localUuid],
         );
-
-        await SyncService.enqueue(
-          txn,
-          operationId: SyncUuid.v4(),
-          userId: userId,
-          entityType: 'keuangan',
-          entityLocalUuid: localUuid,
-          entityServerId: serverId,
-          action: 'delete',
-          payload: const <String, dynamic>{},
-          baseServerVersion: serverId == null ? null : serverVersion,
-        );
       }
     });
 
     unawaited(const SyncService().pushPending(userId));
+  }
+
+  Future<Map<String, Object?>?> _findLocalRowInTxn(
+    DatabaseExecutor db,
+    int id,
+  ) async {
+    final rows = await db.query(
+      'keuangan_local',
+      where: 'user_id = ? AND (server_id = ? OR local_int_id = ?)',
+      whereArgs: [userId, id, id],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
   }
 
   Future<Map<String, Object?>?> _findLocalRow(int id) async {
@@ -760,8 +790,8 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
 
 final keuanganProvider = StateNotifierProvider<KeuanganNotifier, KeuanganState>(
   (ref) {
-    final user = ref.watch(userProvider);
-    return KeuanganNotifier(userId: user?.id ?? 0);
+    final userId = ref.watch(userProvider.select((u) => u?.id ?? 0));
+    return KeuanganNotifier(userId: userId);
   },
 );
 

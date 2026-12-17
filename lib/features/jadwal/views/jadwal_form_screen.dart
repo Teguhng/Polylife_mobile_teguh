@@ -32,15 +32,17 @@ class _JadwalFormScreenState extends State<JadwalFormScreen> {
   void initState() {
     super.initState();
     final item = widget.initialItem;
-    final seedDate = item?.startAt ?? widget.initialDate ?? DateTime.now();
+    final localStart = item?.startAt.toLocal();
+    final localEnd = item?.endAt.toLocal();
+    final seedDate = localStart ?? widget.initialDate?.toLocal() ?? DateTime.now();
     _titleController = TextEditingController(text: item?.title ?? '');
     _locationController = TextEditingController(text: item?.location ?? '');
     _notesController = TextEditingController(text: item?.notes ?? '');
     _selectedType = item?.type ?? JadwalType.kuliah;
     _selectedDate = DateTime(seedDate.year, seedDate.month, seedDate.day);
-    _startTime = TimeOfDay.fromDateTime(item?.startAt ?? DateTime.now());
+    _startTime = TimeOfDay.fromDateTime(localStart ?? DateTime.now());
     _endTime = TimeOfDay.fromDateTime(
-      item?.endAt ?? DateTime.now().add(const Duration(hours: 1)),
+      localEnd ?? DateTime.now().add(const Duration(hours: 1)),
     );
     _completed = item?.completed ?? false;
   }

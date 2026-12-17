@@ -6,6 +6,8 @@ import 'package:mobile_ver/core/config/app_mode.dart';
 import 'package:mobile_ver/core/config/api_config.dart';
 import 'package:mobile_ver/core/media/local_image_cache.dart';
 import 'package:mobile_ver/core/network/api_client.dart';
+import 'package:mobile_ver/core/storage/local_storage.dart';
+import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
 import '../models/pengumuman_model.dart';
 
 class PengumumanNotifier extends StateNotifier<AsyncValue<List<Pengumuman>>> {
@@ -34,14 +36,29 @@ class PengumumanNotifier extends StateNotifier<AsyncValue<List<Pengumuman>>> {
     ),
   ];
 
+  final int? userId;
   Future<void>? _activeRequest;
   DateTime? _lastFetchedAt;
 
-  PengumumanNotifier() : super(const AsyncValue.loading()) {
-    fetchPengumuman();
+  PengumumanNotifier({this.userId})
+      : super(
+          (!AppMode.uiOnly && userId == null)
+              ? const AsyncValue.data(<Pengumuman>[])
+              : const AsyncValue.loading(),
+        ) {
+    if (AppMode.uiOnly || userId != null) {
+      fetchPengumuman(force: true);
+    }
   }
 
   Future<void> fetchPengumuman({bool showLoader = true, bool force = false}) {
+    if (!AppMode.uiOnly && userId == null) {
+      if (mounted) {
+        state = const AsyncValue.data(<Pengumuman>[]);
+      }
+      return Future.value();
+    }
+
     if (!force &&
         _lastFetchedAt != null &&
         DateTime.now().difference(_lastFetchedAt!) < _freshWindow &&
@@ -77,19 +94,23 @@ class PengumumanNotifier extends StateNotifier<AsyncValue<List<Pengumuman>>> {
 
     try {
       final response = await ApiClient.get('/pengumuman?per_page=20');
+      if (!mounted) return;
       if (response.statusCode == 200) {
         final List data = jsonDecode(response.body)['data'];
         final list = data.map((e) => Pengumuman.fromJson(e)).toList();
+        if (!mounted) return;
         state = AsyncValue.data(list);
         _lastFetchedAt = DateTime.now();
         unawaited(_prefetchAnnouncementImages(list));
       } else {
+        if (!mounted) return;
         state = AsyncValue.error(
           'Kegiatan belum bisa dimuat. Periksa koneksi internet lalu coba lagi.',
           StackTrace.current,
         );
       }
     } catch (e, st) {
+      if (!mounted) return;
       state = AsyncValue.error(_friendlyFetchError(e), st);
     }
   }
@@ -105,8 +126,19 @@ class PengumumanNotifier extends StateNotifier<AsyncValue<List<Pengumuman>>> {
       return;
     }
 
+    final token = await LocalStorage.getToken();
+    final cacheNamespace = userId != null
+        ? LocalImageCache.pengumumanNamespace(userId!)
+        : 'announcement_images';
+
     await Future.wait(
-      urls.map((url) => LocalImageCache.getOrFetchBytes(url)),
+      urls.map(
+        (url) => LocalImageCache.getOrFetchBytes(
+          url,
+          headers: LocalImageCache.authorizedHeadersForUrl(url, token),
+          cacheNamespace: cacheNamespace,
+        ),
+      ),
       eagerError: false,
     );
   }
@@ -137,5 +169,17 @@ final pengumumanProvider =
     StateNotifierProvider<PengumumanNotifier, AsyncValue<List<Pengumuman>>>((
       ref,
     ) {
-      return PengumumanNotifier();
+      final scope = ref.watch(
+        userProvider.select(
+          (user) => user == null
+              ? null
+              : (
+                  user.id,
+                  user.affiliation?.status ?? '',
+                  user.affiliation?.name ?? '',
+                ),
+        ),
+      );
+
+      return PengumumanNotifier(userId: scope?.$1);
     });

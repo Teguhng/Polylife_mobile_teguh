@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:mobile_ver/core/config/api_config.dart';
 import 'package:path_provider/path_provider.dart';
@@ -34,21 +35,11 @@ class LocalImageCache {
         await file.delete();
       }
 
-      final response = await http
-          .get(Uri.parse(url), headers: headers)
-          .timeout(_timeout);
-      final contentType = (response.headers['content-type'] ?? '')
-          .toLowerCase();
-
-      if (response.statusCode != 200 ||
-          response.bodyBytes.isEmpty ||
-          (contentType.isNotEmpty && !contentType.startsWith('image/')) ||
-          !_looksLikeImageBytes(response.bodyBytes)) {
-        return null;
-      }
+      final bytes = await _downloadImage(url, headers: headers);
+      if (bytes == null) return null;
 
       await file.parent.create(recursive: true);
-      await file.writeAsBytes(response.bodyBytes, flush: true);
+      await file.writeAsBytes(bytes, flush: true);
 
       if (!await _looksLikeImageFile(file)) {
         await file.delete();
@@ -68,6 +59,12 @@ class LocalImageCache {
     String cacheNamespace = _directoryName,
   }) async {
     try {
+      // Browsers have no application-support directory.
+      if (kIsWeb) {
+        if (!ApiConfig.isAllowedAbsoluteUrl(url)) return null;
+        return await _downloadImage(url, headers: headers);
+      }
+
       final file = await getOrFetch(
         url,
         forceRefresh: forceRefresh,
@@ -93,6 +90,8 @@ class LocalImageCache {
     String url, {
     String cacheNamespace = _directoryName,
   }) async {
+    if (kIsWeb) return null;
+
     try {
       final file = await _resolveFile(url, cacheNamespace: cacheNamespace);
       if (await file.exists() && await file.length() > 0) {
@@ -103,6 +102,23 @@ class LocalImageCache {
     }
 
     return null;
+  }
+
+  static Future<Uint8List?> _downloadImage(
+    String url, {
+    Map<String, String>? headers,
+  }) async {
+    final response = await http
+        .get(Uri.parse(url), headers: headers)
+        .timeout(_timeout);
+    final contentType = (response.headers['content-type'] ?? '').toLowerCase();
+    final bytes = response.bodyBytes;
+    if (response.statusCode != 200 ||
+        (contentType.isNotEmpty && !contentType.startsWith('image/')) ||
+        !_looksLikeImageBytes(bytes)) {
+      return null;
+    }
+    return bytes;
   }
 
   static Future<File> _resolveFile(
@@ -212,6 +228,52 @@ class LocalImageCache {
     }
 
     return ext;
+  }
+
+  static String pengumumanNamespace(int userId) => 'pengumuman_images_$userId';
+
+  static String profileAvatarNamespace(int userId) => 'profile_avatars_$userId';
+
+  static Map<String, String>? authorizedHeadersForUrl(
+    String url,
+    String? token,
+  ) {
+    final trimmed = token?.trim() ?? '';
+    if (trimmed.isEmpty || !ApiConfig.isSameOriginAsApi(url)) {
+      return null;
+    }
+
+    return {
+      'Authorization': 'Bearer $trimmed',
+      'Accept': 'image/webp,image/*',
+    };
+  }
+
+  static Future<void> clearNamespace(String cacheNamespace) async {
+    if (kIsWeb) {
+      return;
+    }
+
+    try {
+      final root = await getApplicationSupportDirectory();
+      final directory = Directory(
+        '${root.path}${Platform.pathSeparator}${_safeDirectoryName(cacheNamespace)}',
+      );
+      if (await directory.exists()) {
+        await directory.delete(recursive: true);
+      }
+    } catch (_) {
+      // Ignore cache cleanup errors.
+    }
+  }
+
+  static Future<void> clearUserCaches(int? userId) async {
+    await clearNamespace(_directoryName);
+
+    if (userId != null && userId > 0) {
+      await clearNamespace(pengumumanNamespace(userId));
+      await clearNamespace(profileAvatarNamespace(userId));
+    }
   }
 
   static String _stableHash(String input) {

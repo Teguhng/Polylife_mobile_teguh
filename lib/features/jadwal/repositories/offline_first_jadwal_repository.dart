@@ -2,23 +2,46 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:mobile_ver/core/database/app_database.dart';
+import 'package:mobile_ver/core/sync/cache_first_list_loader.dart';
 import 'package:mobile_ver/core/sync/sync_models.dart';
+import 'package:mobile_ver/core/sync/sync_outbox_manager.dart';
 import 'package:mobile_ver/core/sync/sync_service.dart';
 import 'package:mobile_ver/core/sync/sync_uuid.dart';
+import 'package:mobile_ver/core/utils/local_date_time.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:mobile_ver/features/jadwal/models/jadwal_item.dart';
 import 'package:mobile_ver/features/jadwal/repositories/jadwal_repository.dart';
 
-class OfflineFirstJadwalRepository implements JadwalRepository {
-  OfflineFirstJadwalRepository({required this.userId});
+class OfflineFirstJadwalRepository
+    implements JadwalRepository, SyncListCache<JadwalItem> {
+  OfflineFirstJadwalRepository({
+    required this.userId,
+    SyncService syncService = const SyncService(),
+    Database? database,
+  }) : _syncService = syncService,
+       _databaseOverride = database;
 
   final int userId;
+  final SyncService _syncService;
+  final Database? _databaseOverride;
+
+  Future<Database> get _database async =>
+      _databaseOverride ?? await AppDatabase.instance.database;
 
   @override
   Future<List<JadwalItem>> fetchAll() async {
+    await synchronize();
+    return readCached();
+  }
+
+  @override
+  Future<void> synchronize() => _syncService.syncNow(userId);
+
+  @override
+  Future<List<JadwalItem>> readCached() async {
     if (userId <= 0) return const <JadwalItem>[];
 
-    await const SyncService().syncNow(userId);
-    final db = await AppDatabase.instance.database;
+    final db = await _database;
     final rows = await db.query(
       'jadwal_local',
       where: 'user_id = ? AND deleted_locally = 0',
@@ -26,17 +49,23 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
       orderBy: 'start_at ASC, local_int_id ASC',
     );
 
-    return rows.map(_fromRow).toList();
+    final items = rows.map(_fromRow).toList()
+      ..sort((a, b) {
+        final byStart = a.startAt.compareTo(b.startAt);
+        if (byStart != 0) return byStart;
+        return a.id.compareTo(b.id);
+      });
+
+    return items;
   }
 
   @override
   Future<JadwalItem> create(JadwalItem item) async {
     final localUuid = SyncUuid.v4();
     final localId = _localId(localUuid);
-    final operationId = SyncUuid.v4();
     final now = DateTime.now().toIso8601String();
 
-    await AppDatabase.instance.transaction((txn) async {
+    await (await _database).transaction((txn) async {
       await txn.insert('jadwal_local', {
         'local_uuid': localUuid,
         'local_int_id': localId,
@@ -44,8 +73,8 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
         'server_id': null,
         'title': item.title.trim(),
         'type': _typeToApi(item.type),
-        'start_at': item.startAt.toIso8601String(),
-        'end_at': item.endAt.toIso8601String(),
+        'start_at': toLocalWallClock(item.startAt).toIso8601String(),
+        'end_at': toLocalWallClock(item.endAt).toIso8601String(),
         'location': item.location.trim(),
         'notes': item.notes.trim(),
         'completed': item.completed ? 1 : 0,
@@ -59,20 +88,21 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
         'updated_at': now,
         'dirty_at': now,
       });
-      await SyncService.enqueue(
+      await SyncOutboxManager.enqueueUpsert(
         txn,
-        operationId: operationId,
         userId: userId,
         entityType: 'jadwal',
         entityLocalUuid: localUuid,
         entityServerId: null,
-        action: 'create',
+        currentSyncStatus: SyncStatus.pendingCreate.wireName,
+        requestedAction: 'create',
         payload: _toPayload(item),
         baseServerVersion: null,
+        now: now,
       );
     });
 
-    unawaited(const SyncService().pushPending(userId));
+    unawaited(_syncService.pushPending(userId));
     return item.copyWith(
       id: localId,
       localUuid: localUuid,
@@ -82,27 +112,35 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
 
   @override
   Future<JadwalItem> update(JadwalItem item) async {
-    final row = await _findRow(item);
-    if (row == null) throw Exception('Jadwal lokal tidak ditemukan');
-
-    final localUuid = row['local_uuid']?.toString() ?? item.localUuid;
-    final serverId = (row['server_id'] as num?)?.toInt();
-    final serverVersion = (row['server_version'] as num?)?.toInt() ?? 0;
-    final currentStatus =
-        row['sync_status']?.toString() ?? SyncStatus.synced.wireName;
-    final nextStatus = currentStatus == SyncStatus.pendingCreate.wireName
-        ? SyncStatus.pendingCreate.wireName
-        : SyncStatus.pendingUpdate.wireName;
     final now = DateTime.now().toIso8601String();
+    final payload = _toPayload(item);
 
-    await AppDatabase.instance.transaction((txn) async {
+    late String localUuid;
+    int? serverId;
+    late int serverVersion;
+    late String nextStatus;
+
+    await (await _database).transaction((txn) async {
+      final row = await _findRowInTxn(txn, item);
+      if (row == null) throw Exception('Jadwal lokal tidak ditemukan');
+
+      localUuid = row['local_uuid']?.toString() ?? item.localUuid;
+      serverId = (row['server_id'] as num?)?.toInt();
+      serverVersion = (row['server_version'] as num?)?.toInt() ?? 0;
+      final currentStatus =
+          row['sync_status']?.toString() ?? SyncStatus.synced.wireName;
+      nextStatus =
+          currentStatus == SyncStatus.pendingCreate.wireName || serverId == null
+          ? SyncStatus.pendingCreate.wireName
+          : SyncStatus.pendingUpdate.wireName;
+
       await txn.update(
         'jadwal_local',
         {
           'title': item.title.trim(),
           'type': _typeToApi(item.type),
-          'start_at': item.startAt.toIso8601String(),
-          'end_at': item.endAt.toIso8601String(),
+          'start_at': toLocalWallClock(item.startAt).toIso8601String(),
+          'end_at': toLocalWallClock(item.endAt).toIso8601String(),
           'location': item.location.trim(),
           'notes': item.notes.trim(),
           'completed': item.completed ? 1 : 0,
@@ -114,34 +152,21 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
         whereArgs: [localUuid],
       );
 
-      final payload = _toPayload(item);
-      if (currentStatus == SyncStatus.pendingCreate.wireName) {
-        await txn.update(
-          'sync_outbox',
-          {
-            'payload_json': jsonEncode(payload),
-            'updated_at': now,
-            'status': 'pending',
-          },
-          where: 'entity_local_uuid = ? AND entity_type = ? AND action = ?',
-          whereArgs: [localUuid, 'jadwal', 'create'],
-        );
-      } else {
-        await SyncService.enqueue(
-          txn,
-          operationId: SyncUuid.v4(),
-          userId: userId,
-          entityType: 'jadwal',
-          entityLocalUuid: localUuid,
-          entityServerId: serverId,
-          action: 'update',
-          payload: payload,
-          baseServerVersion: serverId == null ? null : serverVersion,
-        );
-      }
+      await SyncOutboxManager.enqueueUpsert(
+        txn,
+        userId: userId,
+        entityType: 'jadwal',
+        entityLocalUuid: localUuid,
+        entityServerId: serverId,
+        currentSyncStatus: currentStatus,
+        requestedAction: 'update',
+        payload: payload,
+        baseServerVersion: serverVersion,
+        now: now,
+      );
     });
 
-    unawaited(const SyncService().pushPending(userId));
+    unawaited(_syncService.pushPending(userId));
     return item.copyWith(
       localUuid: localUuid,
       serverId: serverId,
@@ -152,27 +177,36 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
 
   @override
   Future<void> delete(int id) async {
-    final row = await _findRowById(id);
-    if (row == null) return;
-
-    final localUuid = row['local_uuid']?.toString() ?? '';
-    final serverId = (row['server_id'] as num?)?.toInt();
-    final serverVersion = (row['server_version'] as num?)?.toInt() ?? 0;
-    final currentStatus =
-        row['sync_status']?.toString() ?? SyncStatus.synced.wireName;
     final now = DateTime.now().toIso8601String();
+    var found = false;
 
     await AppDatabase.instance.transaction((txn) async {
-      if (currentStatus == SyncStatus.pendingCreate.wireName) {
+      final row = await _findRowByIdInTxn(txn, id);
+      if (row == null) return;
+      found = true;
+
+      final localUuid = row['local_uuid']?.toString() ?? '';
+      final serverId = (row['server_id'] as num?)?.toInt();
+      final serverVersion = (row['server_version'] as num?)?.toInt() ?? 0;
+      final currentStatus =
+          row['sync_status']?.toString() ?? SyncStatus.synced.wireName;
+
+      final shouldHardDelete = await SyncOutboxManager.enqueueDelete(
+        txn,
+        userId: userId,
+        entityType: 'jadwal',
+        entityLocalUuid: localUuid,
+        entityServerId: serverId,
+        currentSyncStatus: currentStatus,
+        baseServerVersion: serverVersion,
+        now: now,
+      );
+
+      if (shouldHardDelete) {
         await txn.delete(
           'jadwal_local',
           where: 'local_uuid = ?',
           whereArgs: [localUuid],
-        );
-        await txn.delete(
-          'sync_outbox',
-          where: 'entity_local_uuid = ? AND entity_type = ?',
-          whereArgs: [localUuid, 'jadwal'],
         );
       } else {
         await txn.update(
@@ -186,27 +220,19 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
           where: 'local_uuid = ?',
           whereArgs: [localUuid],
         );
-
-        await SyncService.enqueue(
-          txn,
-          operationId: SyncUuid.v4(),
-          userId: userId,
-          entityType: 'jadwal',
-          entityLocalUuid: localUuid,
-          entityServerId: serverId,
-          action: 'delete',
-          payload: const <String, dynamic>{},
-          baseServerVersion: serverId == null ? null : serverVersion,
-        );
       }
     });
 
-    unawaited(const SyncService().pushPending(userId));
+    if (found) {
+      unawaited(_syncService.pushPending(userId));
+    }
   }
 
-  Future<Map<String, Object?>?> _findRow(JadwalItem item) async {
+  Future<Map<String, Object?>?> _findRowInTxn(
+    DatabaseExecutor db,
+    JadwalItem item,
+  ) async {
     if (item.localUuid.isNotEmpty) {
-      final db = await AppDatabase.instance.database;
       final rows = await db.query(
         'jadwal_local',
         where: 'local_uuid = ?',
@@ -216,11 +242,13 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
       if (rows.isNotEmpty) return rows.first;
     }
 
-    return _findRowById(item.id);
+    return _findRowByIdInTxn(db, item.id);
   }
 
-  Future<Map<String, Object?>?> _findRowById(int id) async {
-    final db = await AppDatabase.instance.database;
+  Future<Map<String, Object?>?> _findRowByIdInTxn(
+    DatabaseExecutor db,
+    int id,
+  ) async {
     final rows = await db.query(
       'jadwal_local',
       where: 'user_id = ? AND (server_id = ? OR local_int_id = ?)',
@@ -234,9 +262,9 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
     final localUuid = row['local_uuid']?.toString() ?? '';
     final serverId = (row['server_id'] as num?)?.toInt();
     final startAt =
-        DateTime.tryParse(row['start_at']?.toString() ?? '') ?? DateTime.now();
+        parseLocalDateTime(row['start_at']) ?? DateTime.now();
     var endAt =
-        DateTime.tryParse(row['end_at']?.toString() ?? '') ??
+        parseLocalDateTime(row['end_at']) ??
         startAt.add(const Duration(hours: 1));
     if (!endAt.isAfter(startAt)) {
       endAt = startAt.add(const Duration(hours: 1));
@@ -269,8 +297,8 @@ class OfflineFirstJadwalRepository implements JadwalRepository {
     return {
       'title': item.title.trim(),
       'type': _typeToApi(item.type),
-      'start_at': item.startAt.toIso8601String(),
-      'end_at': item.endAt.toIso8601String(),
+      'start_at': toLocalWallClock(item.startAt).toIso8601String(),
+      'end_at': toLocalWallClock(item.endAt).toIso8601String(),
       'location': item.location.trim(),
       'notes': item.notes.trim(),
       'completed': item.completed,

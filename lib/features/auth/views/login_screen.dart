@@ -49,14 +49,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final authNotice = ref.watch(authNoticeProvider);
+    final bannerMessage = _errorText ?? authNotice;
+
     return AuthFrame(
       badgeText: 'MASUK',
       title: 'Selamat datang kembali di PolyLife',
       subtitle:
           'Pantau jadwal kuliah, IPK, dan pengingat penting dari satu tempat.',
       children: [
-        if (_errorText != null) ...[
-          AuthMessageBox(message: _errorText!, tone: AuthMessageTone.error),
+        if (bannerMessage != null) ...[
+          AuthMessageBox(message: bannerMessage, tone: AuthMessageTone.error),
           const SizedBox(height: 18),
         ],
         AutofillGroup(

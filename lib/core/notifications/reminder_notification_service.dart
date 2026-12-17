@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:mobile_ver/core/database/app_database.dart';
+import 'package:mobile_ver/core/utils/local_date_time.dart';
 import 'package:mobile_ver/features/reminder/models/reminder_list_item.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
@@ -62,6 +63,8 @@ class ReminderNotificationService {
     }
   }
 
+  static const int _maxScheduledAlarms = 450;
+
   Future<void> schedule(ReminderListItem item) async {
     if (!item.active || item.scheduledAt == null) {
       await cancel(item);
@@ -85,18 +88,39 @@ class ReminderNotificationService {
     }
 
     await cancel(item);
+    final scheduleMode = await _preferredScheduleMode();
+    await _scheduleMilestones(
+      item,
+      scheduledAt: scheduledAt,
+      scheduleMode: scheduleMode,
+    );
+  }
 
+  Future<int> _scheduleMilestones(
+    ReminderListItem item, {
+    required DateTime scheduledAt,
+    required AndroidScheduleMode scheduleMode,
+    int maxAlarms = 5,
+  }) async {
+    if (maxAlarms <= 0) {
+      return 0;
+    }
+
+    final now = DateTime.now();
     final title = item.title.trim().isEmpty ? 'Reminder' : item.title.trim();
     final context = item.targetContext.trim().isNotEmpty
         ? item.targetContext.trim()
         : item.targetLabel.trim();
-    final scheduleMode = await _preferredScheduleMode();
+    var scheduledCount = 0;
 
     for (final milestone in _milestones) {
+      if (scheduledCount >= maxAlarms) {
+        break;
+      }
       final fireAt = scheduledAt.subtract(
         Duration(seconds: milestone.secondsBeforeDue),
       );
-      if (!fireAt.isAfter(DateTime.now())) {
+      if (!fireAt.isAfter(now)) {
         continue;
       }
 
@@ -138,7 +162,10 @@ class ReminderNotificationService {
           payload: payload,
         );
       }
+      scheduledCount++;
     }
+
+    return scheduledCount;
   }
 
   Future<String> showTestNotification() async {
@@ -176,9 +203,43 @@ class ReminderNotificationService {
       return;
     }
 
+    final permitted = await _ensureNotificationPermission();
+    if (!permitted) {
+      return;
+    }
+
     await _plugin.cancelAll();
-    for (final item in items) {
-      await schedule(item);
+
+    final now = DateTime.now();
+    final activeItems = items
+        .where(
+          (item) =>
+              item.active &&
+              item.scheduledAt != null &&
+              item.scheduledAt!.toLocal().isAfter(now),
+        )
+        .toList()
+      ..sort(
+        (a, b) => a.scheduledAt!.toLocal().compareTo(b.scheduledAt!.toLocal()),
+      );
+
+    if (activeItems.isEmpty) {
+      return;
+    }
+
+    final scheduleMode = await _preferredScheduleMode();
+    var remaining = _maxScheduledAlarms;
+    for (final item in activeItems) {
+      if (remaining <= 0) {
+        break;
+      }
+      final count = await _scheduleMilestones(
+        item,
+        scheduledAt: item.scheduledAt!.toLocal(),
+        scheduleMode: scheduleMode,
+        maxAlarms: remaining,
+      );
+      remaining -= count;
     }
   }
 
@@ -382,9 +443,7 @@ class ReminderNotificationService {
     final localUuid = row['local_uuid']?.toString() ?? '';
     final serverId = (row['server_id'] as num?)?.toInt();
     final localIntId = (row['local_int_id'] as num?)?.toInt();
-    final scheduledAt = DateTime.tryParse(
-      row['scheduled_at']?.toString() ?? '',
-    );
+    final scheduledAt = parseLocalDateTime(row['scheduled_at']);
 
     return ReminderListItem(
       id: serverId ?? localIntId ?? _stableId(localUuid),

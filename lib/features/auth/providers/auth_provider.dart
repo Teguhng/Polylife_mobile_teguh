@@ -1,14 +1,19 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http_parser/http_parser.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 import 'package:mobile_ver/core/config/app_mode.dart';
 import 'package:mobile_ver/core/database/app_database.dart';
+import 'package:mobile_ver/core/media/local_image_cache.dart';
 import 'package:mobile_ver/core/network/api_client.dart';
 import 'package:mobile_ver/core/notifications/reminder_notification_service.dart';
 import 'package:mobile_ver/core/storage/local_storage.dart';
 import 'package:mobile_ver/core/sync/sync_service.dart';
+import 'package:mobile_ver/features/pengumuman/providers/pengumuman_provider.dart';
+import 'package:mobile_ver/features/reminder/models/reminder_list_item.dart';
 
 import '../models/user_model.dart';
 
@@ -27,12 +32,81 @@ class AuthActionResult {
 
 final userProvider = StateProvider<User?>((ref) => null);
 final authLoadingProvider = StateProvider<bool>((ref) => true);
+final authNoticeProvider = StateProvider<String?>((ref) => null);
 
 class AuthController extends StateNotifier<bool> {
   final Ref ref;
+  final HttpApiClient _apiClient;
+  final SyncService _syncService;
+  final Future<bool> Function(int userId) _hasPendingOutbox;
+  final Future<void> Function(int userId) _clearUserData;
+  final Future<void> Function(int userId) _clearSyncedUserData;
+  final Future<void> Function(int activeUserId) _clearOtherUsersData;
 
-  AuthController(this.ref) : super(false) {
-    _checkAuthStatus();
+  bool _isHandlingAuthRejection = false;
+  bool _isLoggingOut = false;
+
+  AuthController(
+    this.ref, {
+    HttpApiClient apiClient = const StaticApiClientAdapter(),
+    SyncService syncService = const SyncService(),
+    bool autoCheckAuth = true,
+    Future<bool> Function(int userId)? hasPendingOutboxOverride,
+    Future<void> Function(int userId)? clearUserDataOverride,
+    Future<void> Function(int activeUserId)? clearOtherUsersDataOverride,
+  }) : _apiClient = apiClient,
+       _syncService = syncService,
+       _hasPendingOutbox =
+           hasPendingOutboxOverride ?? AppDatabase.instance.hasPendingOutbox,
+       _clearUserData =
+           clearUserDataOverride ?? AppDatabase.instance.clearUserData,
+       _clearSyncedUserData =
+           clearUserDataOverride ?? AppDatabase.instance.clearSyncedUserData,
+       _clearOtherUsersData =
+           clearOtherUsersDataOverride ??
+           AppDatabase.instance.clearOtherUsersData,
+       super(false) {
+    SyncService.setOnAuthRequired(_onSyncAuthRequired);
+    SyncService.onTodoReminderChanged = _onTodoReminderChanged;
+    if (autoCheckAuth) {
+      _checkAuthStatus();
+    } else {
+      ref.read(authLoadingProvider.notifier).state = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    SyncService.setOnAuthRequired(null);
+    SyncService.onTodoReminderChanged = null;
+    super.dispose();
+  }
+
+  Future<void> _onTodoReminderChanged(
+    int userId,
+    Map<String, dynamic> reminder,
+  ) async {
+    if (_isLoggingOut || ref.read(userProvider)?.id != userId) return;
+    // schedule() also cancels existing alarms when the reminder is inactive.
+    await ReminderNotificationService.instance.schedule(
+      ReminderListItem.fromJson(reminder),
+    );
+  }
+
+  Future<void> _onSyncAuthRequired(
+    int userId,
+    int statusCode,
+    String message,
+  ) async {
+    if (_isLoggingOut) return;
+    final currentUser =
+        ref.read(userProvider) ?? await LocalStorage.getCachedUser();
+    if (currentUser?.id != userId) return;
+    await _handleAuthRejection(
+      statusCode: statusCode,
+      message: message,
+      currentUser: currentUser,
+    );
   }
 
   static final User _mockUser = User(
@@ -58,6 +132,8 @@ class AuthController extends StateNotifier<bool> {
     ),
   );
 
+  Future<void> checkAuthStatusForTest() => _checkAuthStatus();
+
   Future<void> _checkAuthStatus() async {
     if (AppMode.uiOnly) {
       ref.read(userProvider.notifier).state = _mockUser;
@@ -68,36 +144,73 @@ class AuthController extends StateNotifier<bool> {
 
     final token = await LocalStorage.getToken();
     if (token != null) {
+      final cachedUser = await LocalStorage.getCachedUser();
+      if (cachedUser != null) {
+        ref.read(userProvider.notifier).state = cachedUser;
+        state = true;
+        ref.read(authLoadingProvider.notifier).state = false;
+      }
+
       try {
-        final response = await ApiClient.get('/auth/me');
+        final response = await _apiClient.get('/auth/me');
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body)['data'];
           final user = User.fromJson(Map<String, dynamic>.from(data));
           await LocalStorage.saveUser(user);
+          ref.read(authNoticeProvider.notifier).state = null;
           ref.read(userProvider.notifier).state = user;
           state = true;
-          await const SyncService().syncNow(user.id);
-          await ReminderNotificationService.instance
-              .scheduleUserRemindersFromDatabase(user.id);
+          ref.read(authLoadingProvider.notifier).state = false;
+          unawaited(_syncAfterAuth(user.id));
+        } else if (response.statusCode == 401 || response.statusCode == 403) {
+          final latestCachedUser = cachedUser ?? await LocalStorage.getCachedUser();
+          await _handleAuthRejection(
+            statusCode: response.statusCode,
+            message: _messageFromResponse(
+              response.body,
+              response.statusCode == 403
+                  ? 'Akses akun ditolak. Silakan login ulang.'
+                  : 'Sesi berakhir. Silakan login kembali.',
+            ),
+            currentUser: latestCachedUser,
+          );
         } else {
-          await logout();
+          await _restoreCachedSessionOffline();
         }
       } on StateError {
-        await LocalStorage.removeToken();
-        ref.read(userProvider.notifier).state = null;
-        state = false;
+        final latestCachedUser =
+            ref.read(userProvider) ?? cachedUser ?? await LocalStorage.getCachedUser();
+        await _clearLocalSession(latestCachedUser);
       } catch (_) {
         // Keep local session on transient network/startup failure.
-        // Invalid token is still handled by non-200 response above.
-        final cachedUser = await LocalStorage.getCachedUser();
-        ref.read(userProvider.notifier).state = cachedUser;
-        state = cachedUser != null;
+        await _restoreCachedSessionOffline();
       }
     } else {
       ref.read(userProvider.notifier).state = null;
       state = false;
     }
     ref.read(authLoadingProvider.notifier).state = false;
+  }
+
+  Future<void> _syncAfterAuth(int userId) async {
+    try {
+      await _syncService.recoverAuthRequiredOperations(userId);
+      await _syncService.syncNow(userId);
+      await ReminderNotificationService.instance
+          .scheduleUserRemindersFromDatabase(userId);
+    } catch (_) {}
+  }
+
+  Future<void> _restoreCachedSessionOffline() async {
+    final cachedUser = await LocalStorage.getCachedUser();
+    ref.read(userProvider.notifier).state = cachedUser;
+    state = cachedUser != null;
+    if (cachedUser != null) {
+      try {
+        await ReminderNotificationService.instance
+            .scheduleUserRemindersFromDatabase(cachedUser.id);
+      } catch (_) {}
+    }
   }
 
   Future<String?> login(String email, String password) async {
@@ -108,7 +221,7 @@ class AuthController extends StateNotifier<bool> {
     }
 
     try {
-      final response = await ApiClient.post('/auth/login', {
+      final response = await _apiClient.post('/auth/login', {
         'email': email,
         'password': password,
         'device_name': 'flutter-app',
@@ -125,18 +238,30 @@ class AuthController extends StateNotifier<bool> {
           return 'Respons login tidak valid.';
         }
 
+        final previousUser =
+            ref.read(userProvider) ?? await LocalStorage.getCachedUser();
         final user = User.fromJson(userData);
+        await _clearOtherUsersData(user.id);
+        if (previousUser != null && previousUser.id != user.id) {
+          await LocalImageCache.clearUserCaches(previousUser.id);
+        }
         await LocalStorage.saveToken(token);
         await LocalStorage.saveUser(user);
+        ref.read(authNoticeProvider.notifier).state = null;
         ref.read(userProvider.notifier).state = user;
         state = true;
-        await const SyncService().syncNow(user.id);
-        await ReminderNotificationService.instance
-            .scheduleUserRemindersFromDatabase(user.id);
+        await _syncService.recoverAuthRequiredOperations(user.id);
+        await _syncService.syncNow(user.id);
+        try {
+          await ReminderNotificationService.instance
+              .scheduleUserRemindersFromDatabase(user.id);
+        } catch (_) {}
         return null; // success
       } else {
         return _messageFromResponse(response.body, 'Login gagal.');
       }
+    } on DatabaseException {
+      return 'Data lokal aplikasi gagal diakses. Login belum dapat diselesaikan.';
     } on StateError catch (e) {
       return e.message;
     } catch (e) {
@@ -218,19 +343,30 @@ class AuthController extends StateNotifier<bool> {
     }
 
     try {
-      final response = await ApiClient.get('/auth/me');
+      final response = await _apiClient.get('/auth/me');
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body)['data'];
         final user = User.fromJson(Map<String, dynamic>.from(data));
         await LocalStorage.saveUser(user);
+        ref.read(authNoticeProvider.notifier).state = null;
         ref.read(userProvider.notifier).state = user;
         state = true;
-        await const SyncService().syncNow(user.id);
+        await _syncService.recoverAuthRequiredOperations(user.id);
+        await _syncService.syncNow(user.id);
         return const AuthActionResult.success('Profil diperbarui.');
       }
 
       if (response.statusCode == 401 || response.statusCode == 403) {
-        await logout();
+        final currentUser =
+            ref.read(userProvider) ?? await LocalStorage.getCachedUser();
+        await _handleAuthRejection(
+          statusCode: response.statusCode,
+          message: _messageFromResponse(
+            response.body,
+            'Sesi berakhir. Silakan login kembali.',
+          ),
+          currentUser: currentUser,
+        );
       }
 
       return AuthActionResult.failure(
@@ -398,14 +534,7 @@ class AuthController extends StateNotifier<bool> {
         return AuthActionResult.failure(message);
       }
 
-      if (currentUser != null) {
-        await ReminderNotificationService.instance.cancelAll();
-        await AppDatabase.instance.clearUserData(currentUser.id);
-      }
-      await LocalStorage.removeToken();
-      await LocalStorage.removeUser();
-      ref.read(userProvider.notifier).state = null;
-      state = false;
+      await _clearLocalSession(currentUser);
 
       return AuthActionResult.success(message);
     } on StateError catch (e) {
@@ -491,14 +620,7 @@ class AuthController extends StateNotifier<bool> {
         return AuthActionResult.failure(message);
       }
 
-      if (currentUser != null) {
-        await ReminderNotificationService.instance.cancelAll();
-        await AppDatabase.instance.clearUserData(currentUser.id);
-      }
-      await LocalStorage.removeToken();
-      await LocalStorage.removeUser();
-      ref.read(userProvider.notifier).state = null;
-      state = false;
+      await _clearLocalSession(currentUser, discardChanges: true);
 
       return AuthActionResult.success(message);
     } on StateError catch (e) {
@@ -515,28 +637,76 @@ class AuthController extends StateNotifier<bool> {
       return;
     }
 
-    final currentUser =
-        ref.read(userProvider) ?? await LocalStorage.getCachedUser();
-    if (currentUser != null) {
-      try {
-        await const SyncService().syncNow(currentUser.id);
-      } catch (_) {
-        // Logout tetap membersihkan cache lokal walau sync terakhir gagal.
-      }
-    }
-
+    _isLoggingOut = true;
     try {
-      await ApiClient.post('/auth/logout', {});
-    } catch (_) {
-      // Keep logout local even if server request fails.
+      final currentUser =
+          ref.read(userProvider) ?? await LocalStorage.getCachedUser();
+      if (currentUser != null) {
+        try {
+          await _syncService.syncNow(currentUser.id);
+        } catch (_) {
+          // Logout still removes the session. Unsent changes stay with the owner.
+        }
+      }
+
+      try {
+        await _apiClient.post('/auth/logout', {});
+      } catch (_) {
+        // Keep logout local even if server request fails.
+      }
+      await _clearLocalSession(currentUser);
+    } finally {
+      _isLoggingOut = false;
     }
+  }
+
+  Future<void> _handleAuthRejection({
+    required int statusCode,
+    required String message,
+    required User? currentUser,
+  }) async {
+    if (_isHandlingAuthRejection || _isLoggingOut) {
+      return;
+    }
+    _isHandlingAuthRejection = true;
+    try {
+      final preserveOfflineOutbox =
+          statusCode == 401 &&
+          currentUser != null &&
+          await _hasPendingOutbox(currentUser.id);
+
+      if (!preserveOfflineOutbox && currentUser != null) {
+        await ReminderNotificationService.instance.cancelAll();
+        final clear = statusCode == 401 ? _clearSyncedUserData : _clearUserData;
+        await clear(currentUser.id);
+      }
+
+      await LocalImageCache.clearUserCaches(currentUser?.id);
+      await LocalStorage.removeToken();
+      await LocalStorage.removeUser();
+      ref.read(authNoticeProvider.notifier).state = message;
+      ref.read(userProvider.notifier).state = null;
+      ref.invalidate(pengumumanProvider);
+      state = false;
+    } finally {
+      _isHandlingAuthRejection = false;
+    }
+  }
+
+  Future<void> _clearLocalSession(
+    User? currentUser, {
+    bool discardChanges = false,
+  }) async {
     if (currentUser != null) {
       await ReminderNotificationService.instance.cancelAll();
-      await AppDatabase.instance.clearUserData(currentUser.id);
+      final clear = discardChanges ? _clearUserData : _clearSyncedUserData;
+      await clear(currentUser.id);
     }
+    await LocalImageCache.clearUserCaches(currentUser?.id);
     await LocalStorage.removeToken();
     await LocalStorage.removeUser();
     ref.read(userProvider.notifier).state = null;
+    ref.invalidate(pengumumanProvider);
     state = false;
   }
 

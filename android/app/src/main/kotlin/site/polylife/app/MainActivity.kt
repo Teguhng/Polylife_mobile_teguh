@@ -1,4 +1,4 @@
-package com.example.mobile_ver
+package site.polylife.app
 
 import io.flutter.embedding.android.FlutterActivity
 

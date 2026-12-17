@@ -1,0 +1,5 @@
+# Copy to android/key.properties (gitignored) and populate with your release keystore.
+storeFile=/absolute/path/to/polylife-release.jks
+storePassword=CHANGE_ME
+keyAlias=polylife
+keyPassword=CHANGE_ME

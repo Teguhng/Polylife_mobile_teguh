@@ -36,6 +36,7 @@ class KeuanganScreen extends ConsumerWidget {
     final user = ref.watch(userProvider);
     final state = ref.watch(keuanganProvider);
     final notifier = ref.read(keuanganProvider.notifier);
+    final isDark = context.isDarkMode;
 
     return Scaffold(
       backgroundColor: context.appBackground,
@@ -85,10 +86,7 @@ class KeuanganScreen extends ConsumerWidget {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Icon(
-                                  Icons.query_stats_rounded,
-                                  size: 18,
-                                ),
+                                const Icon(Icons.query_stats_rounded, size: 18),
                                 const SizedBox(width: 6),
                                 Flexible(
                                   child: Text(
@@ -142,8 +140,12 @@ class KeuanganScreen extends ConsumerWidget {
                         Expanded(
                           child: _SummaryMetricCard(
                             icon: Icons.south_rounded,
-                            iconColor: const Color(0xFF16A34A),
-                            iconBackground: const Color(0xFFDDF8E7),
+                            iconColor: isDark
+                                ? context.appSuccess
+                                : const Color(0xFF16A34A),
+                            iconBackground: isDark
+                                ? context.appSuccessSoft
+                                : const Color(0xFFDDF8E7),
                             label: 'Pemasukan',
                             amountLabel: _idrFormatter.format(
                               state.summary.totalPemasukan,
@@ -156,8 +158,12 @@ class KeuanganScreen extends ConsumerWidget {
                         Expanded(
                           child: _SummaryMetricCard(
                             icon: Icons.north_rounded,
-                            iconColor: const Color(0xFFE25555),
-                            iconBackground: const Color(0xFFFFE5E8),
+                            iconColor: isDark
+                                ? context.appDanger
+                                : const Color(0xFFE25555),
+                            iconBackground: isDark
+                                ? context.appDangerSoft
+                                : const Color(0xFFFFE5E8),
                             label: 'Pengeluaran',
                             amountLabel: _idrFormatter.format(
                               state.summary.totalPengeluaran,
@@ -186,8 +192,19 @@ class KeuanganScreen extends ConsumerWidget {
                         FilledButton.icon(
                           onPressed: () => _openKeuanganForm(context),
                           style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF4E44F2),
-                            foregroundColor: Colors.white,
+                            backgroundColor: isDark
+                                ? context.appPrimarySoft
+                                : const Color(0xFF4E44F2),
+                            foregroundColor: isDark
+                                ? context.appOnPrimarySoft
+                                : Colors.white,
+                            side: isDark
+                                ? BorderSide(
+                                    color: context.appPrimary.withValues(
+                                      alpha: 0.5,
+                                    ),
+                                  )
+                                : null,
                             padding: const EdgeInsets.symmetric(
                               horizontal: 16,
                               vertical: 12,
@@ -772,6 +789,10 @@ class _TransactionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isIncome = item.isPemasukan;
+    final isDark = context.isDarkMode;
+    final amountColor = isDark
+        ? (isIncome ? context.appSuccess : context.appDanger)
+        : (isIncome ? const Color(0xFF16A34A) : const Color(0xFFE25555));
     final subtitle = (item.deskripsi ?? '').trim().isNotEmpty
         ? item.deskripsi!.trim()
         : item.jenis == 'pemasukan'
@@ -796,7 +817,7 @@ class _TransactionCard extends StatelessWidget {
                 height: 48,
                 width: 48,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF3F4F8),
+                  color: isDark ? context.appSubtle : const Color(0xFFF3F4F8),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
@@ -805,7 +826,7 @@ class _TransactionCard extends StatelessWidget {
                     jenis: item.jenis,
                     emptyFallback: Icons.receipt_long_outlined,
                   ),
-                  color: const Color(0xFF525A6F),
+                  color: isDark ? context.appMuted : const Color(0xFF525A6F),
                   size: 22,
                 ),
               ),
@@ -832,7 +853,9 @@ class _TransactionCard extends StatelessWidget {
                       style: GoogleFonts.plusJakartaSans(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: const Color(0xFF6F7690),
+                        color: isDark
+                            ? context.appMuted
+                            : const Color(0xFF6F7690),
                       ),
                     ),
                   ],
@@ -847,9 +870,7 @@ class _TransactionCard extends StatelessWidget {
                     style: GoogleFonts.plusJakartaSans(
                       fontSize: 14,
                       fontWeight: FontWeight.w800,
-                      color: isIncome
-                          ? const Color(0xFF16A34A)
-                          : const Color(0xFFE25555),
+                      color: amountColor,
                     ),
                   ),
                   const SizedBox(height: 3),

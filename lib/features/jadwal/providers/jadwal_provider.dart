@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_ver/core/config/app_mode.dart';
+import 'package:mobile_ver/core/sync/cache_first_list_loader.dart';
 import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
 
 import 'package:mobile_ver/features/jadwal/models/jadwal_item.dart';
@@ -68,6 +69,25 @@ class JadwalState {
 class JadwalNotifier extends StateNotifier<JadwalState> {
   final JadwalRepository _repository;
   final JadwalSchedulerService _scheduler;
+  Map<String, List<JadwalItem>> _itemsByDateKey = const {};
+  Map<String, JadwalType?> _dominantTypeByDateKey = const {};
+  late final _loader = CacheFirstListLoader<JadwalItem>(
+    fetchAll: _repository.fetchAll,
+    cache: switch (_repository) {
+      SyncListCache<JadwalItem> cache => cache,
+      _ => null,
+    },
+    isActive: () => mounted,
+    onStart: () => state = state.copyWith(
+      isLoading: _repository is! SyncListCache<JadwalItem> || state.isLoading,
+      clearError: true,
+    ),
+    onData: _setAllItems,
+    onError: () => state = state.copyWith(
+      isLoading: false,
+      errorMessage: 'Gagal memuat jadwal.',
+    ),
+  );
 
   JadwalNotifier({
     JadwalRepository? repository,
@@ -83,19 +103,7 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
     load();
   }
 
-  Future<void> load() async {
-    state = state.copyWith(isLoading: true, clearError: true);
-
-    try {
-      final rows = await _repository.fetchAll();
-      _setAllItems(rows, keepLoading: false);
-    } catch (_) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: 'Gagal memuat jadwal.',
-      );
-    }
-  }
+  Future<void> load() => _loader.load();
 
   void selectDate(DateTime value) {
     final normalized = _scheduler.normalizeDate(value);
@@ -124,7 +132,7 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
 
     try {
       final created = await _repository.create(draft);
-      _setAllItems(<JadwalItem>[...state.allItems, created]);
+      await _applyWrite((items) => [...items, created]);
       return const JadwalActionResult(success: true);
     } catch (_) {
       return const JadwalActionResult(
@@ -162,10 +170,9 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
 
     try {
       final saved = await _repository.update(updated);
-      final merged = state.allItems
-          .map((item) => item.id == id ? saved : item)
-          .toList();
-      _setAllItems(merged);
+      await _applyWrite(
+        (items) => items.map((item) => item.id == id ? saved : item).toList(),
+      );
       return const JadwalActionResult(success: true);
     } catch (_) {
       return const JadwalActionResult(
@@ -179,27 +186,45 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
     try {
       final updated = item.copyWith(completed: !item.completed);
       final saved = await _repository.update(updated);
-      final merged = state.allItems
-          .map((row) => row.id == item.id ? saved : row)
-          .toList();
-      _setAllItems(merged);
+      await _applyWrite(
+        (items) => items.map((row) => row.id == item.id ? saved : row).toList(),
+      );
     } catch (_) {
-      state = state.copyWith(errorMessage: 'Gagal mengubah status jadwal.');
+      if (mounted) {
+        state = state.copyWith(errorMessage: 'Gagal mengubah status jadwal.');
+      }
     }
   }
 
   Future<void> delete(int id) async {
     try {
       await _repository.delete(id);
-      final rows = state.allItems.where((item) => item.id != id).toList();
-      _setAllItems(rows);
+      await _applyWrite(
+        (items) => items.where((item) => item.id != id).toList(),
+      );
     } catch (_) {
-      state = state.copyWith(errorMessage: 'Gagal menghapus jadwal.');
+      if (mounted) {
+        state = state.copyWith(errorMessage: 'Gagal menghapus jadwal.');
+      }
     }
   }
 
+  Future<void> _applyWrite(
+    List<JadwalItem> Function(List<JadwalItem>) update,
+  ) async {
+    if (!mounted) return;
+    if (_loader.cache != null) {
+      await _loader.reloadAfterWrite();
+    } else {
+      _setAllItems(update(state.allItems));
+    }
+  }
+
+  String _dateKey(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
   int countForDate(DateTime date) {
-    return _scheduler.countForDate(allItems: state.allItems, date: date);
+    return _itemsByDateKey[_dateKey(date)]?.length ?? 0;
   }
 
   List<DateTime> buildMonthGrid(DateTime monthAnchor) {
@@ -207,14 +232,54 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
   }
 
   List<JadwalItem> itemsForDate(DateTime date) {
-    return _scheduler.itemsForDate(allItems: state.allItems, date: date);
+    return _itemsByDateKey[_dateKey(date)] ?? const <JadwalItem>[];
   }
 
   JadwalType? dominantTypeForDate(DateTime date) {
-    return _scheduler.dominantTypeForDate(allItems: state.allItems, date: date);
+    return _dominantTypeByDateKey[_dateKey(date)];
   }
 
   void _setAllItems(List<JadwalItem> rows, {bool keepLoading = false}) {
+    final byDate = <String, List<JadwalItem>>{};
+    for (final item in rows) {
+      final startLocal = item.startAt.toLocal();
+      final endLocal = item.endAt.toLocal();
+      final startDay = _scheduler.normalizeDate(startLocal);
+      final endDay = _scheduler.normalizeDate(endLocal);
+      for (var d = startDay;
+          !d.isAfter(endDay);
+          d = DateTime(d.year, d.month, d.day + 1)) {
+        final dayEnd = d.add(const Duration(days: 1));
+        if (!(startLocal.isBefore(dayEnd) && endLocal.isAfter(d))) {
+          continue;
+        }
+        if (_scheduler.isWeekendDate(d) && item.type == JadwalType.kuliah) {
+          continue;
+        }
+        final key = _dateKey(d);
+        (byDate[key] ??= <JadwalItem>[]).add(item);
+      }
+    }
+    final dominant = <String, JadwalType?>{};
+    for (final entry in byDate.entries) {
+      entry.value.sort((a, b) {
+        final byStart = a.startAt.toLocal().compareTo(b.startAt.toLocal());
+        if (byStart != 0) return byStart;
+        return a.id.compareTo(b.id);
+      });
+      if (entry.value.any((item) => item.type == JadwalType.personal)) {
+        dominant[entry.key] = JadwalType.personal;
+      } else if (entry.value.any((item) => item.type == JadwalType.ujian)) {
+        dominant[entry.key] = JadwalType.ujian;
+      } else if (entry.value.any((item) => item.type == JadwalType.kuliah)) {
+        dominant[entry.key] = JadwalType.kuliah;
+      } else {
+        dominant[entry.key] = entry.value.first.type;
+      }
+    }
+    _itemsByDateKey = byDate;
+    _dominantTypeByDateKey = dominant;
+
     state = state.copyWith(
       allItems: rows,
       isLoading: keepLoading ? state.isLoading : false,
@@ -224,10 +289,7 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
   }
 
   void _recomputeDerived() {
-    final dayItems = _scheduler.itemsForDate(
-      allItems: state.allItems,
-      date: state.selectedDate,
-    );
+    final dayItems = itemsForDate(state.selectedDate);
     final dayStats = _scheduler.buildDayStats(dayItems);
 
     state = state.copyWith(dayItems: dayItems, dayStats: dayStats);
@@ -237,12 +299,12 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
 final jadwalProvider = StateNotifierProvider<JadwalNotifier, JadwalState>((
   ref,
 ) {
-  final user = ref.watch(userProvider);
+  final userId = ref.watch(userProvider.select((u) => u?.id));
   return JadwalNotifier(
     repository: AppMode.uiOnly
         ? InMemoryJadwalRepository()
-        : user == null
+        : userId == null
         ? ApiJadwalRepository()
-        : OfflineFirstJadwalRepository(userId: user.id),
+        : OfflineFirstJadwalRepository(userId: userId),
   );
 });

@@ -18,7 +18,7 @@ class TodoTaskTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final due = item.dueDate;
+    final due = item.dueDate?.toLocal();
     final dueLabel = due == null
         ? null
         : DateFormat('dd MMM yyyy, HH:mm', 'id_ID').format(due);

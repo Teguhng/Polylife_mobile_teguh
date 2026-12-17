@@ -1,9 +1,12 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'core/config/app_mode.dart';
 import 'core/notifications/reminder_notification_service.dart';
+import 'core/observability/app_error_reporter.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/providers/auth_provider.dart';
 import 'features/auth/views/forgot_password_screen.dart';
@@ -12,12 +15,14 @@ import 'features/auth/views/register_screen.dart';
 import 'features/dashboard/views/main_layout.dart';
 import 'features/dashboard/views/home_screen.dart';
 import 'features/ai/views/ai_chat_screen.dart';
+import 'features/ai/views/ai_settings_screen.dart';
 import 'features/catatan/views/catatan_list_screen.dart';
 import 'features/pengumuman/views/pengumuman_list_screen.dart';
 import 'features/keuangan/views/keuangan_screen.dart';
 import 'features/keuangan/views/keuangan_statistics_screen.dart';
 import 'features/keuangan/views/keuangan_budget_screen.dart';
 import 'features/jadwal/views/jadwal_screen.dart';
+import 'features/profile/views/profile_edit_screen.dart';
 import 'features/profile/views/profile_screen.dart';
 import 'features/reminder/views/reminder_create_screen.dart';
 import 'features/reminder/views/reminder_screen.dart';
@@ -29,15 +34,16 @@ import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart'
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppErrorReporter.installGlobalHandlers();
 
   if (kIsWeb) {
     databaseFactory = databaseFactoryFfiWeb;
   }
 
   await initializeDateFormatting('id_ID', null);
-  await ReminderNotificationService.instance.initialize();
 
   runApp(const ProviderScope(child: MyApp()));
+  unawaited(ReminderNotificationService.instance.initialize());
 }
 
 class MyApp extends ConsumerStatefulWidget {
@@ -161,6 +167,18 @@ class _MyAppState extends ConsumerState<MyApp> {
             GoRoute(
               path: '/profile',
               builder: (context, state) => const ProfileScreen(),
+              routes: [
+                GoRoute(
+                  path: 'ai',
+                  name: 'ai-settings',
+                  builder: (context, state) => const AiSettingsScreen(),
+                ),
+                GoRoute(
+                  path: 'edit',
+                  name: 'profile-edit',
+                  builder: (context, state) => const ProfileEditScreen(),
+                ),
+              ],
             ),
           ],
         ),

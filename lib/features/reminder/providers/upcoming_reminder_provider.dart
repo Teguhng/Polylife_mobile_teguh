@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_ver/core/config/app_mode.dart';
 import 'package:mobile_ver/core/database/app_database.dart';
 import 'package:mobile_ver/core/network/api_client.dart';
+import 'package:mobile_ver/core/utils/local_date_time.dart';
 import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
 import 'package:mobile_ver/features/reminder/models/upcoming_reminder.dart';
 
@@ -27,11 +28,15 @@ class UpcomingReminderNotifier
   final int userId;
 
   UpcomingReminderNotifier({required this.userId})
-    : super(const AsyncValue.loading()) {
-    fetchReminder();
+    : super(const AsyncValue.data(null)) {
+    unawaited(fetchReminder());
   }
 
   Future<void> fetchReminder({bool showLoader = true, bool force = false}) {
+    if (!mounted || (!AppMode.uiOnly && userId <= 0)) {
+      return Future<void>.value();
+    }
+
     if (!force &&
         _lastFetchedAt != null &&
         DateTime.now().difference(_lastFetchedAt!) < _freshWindow &&
@@ -67,6 +72,7 @@ class UpcomingReminderNotifier
 
     try {
       final response = await ApiClient.get('/reminder/next');
+      if (!mounted) return;
       if (response.statusCode != 200) {
         state = AsyncValue.error('Failed to load reminder', StackTrace.current);
         return;
@@ -96,7 +102,9 @@ class UpcomingReminderNotifier
 
       state = AsyncValue.error('Invalid reminder response', StackTrace.current);
     } catch (e, st) {
+      if (!mounted) return;
       final localReminder = await _readNextLocalReminder();
+      if (!mounted) return;
       if (localReminder != null || previous == null) {
         state = AsyncValue.data(localReminder);
         _lastFetchedAt = DateTime.now();
@@ -113,22 +121,30 @@ class UpcomingReminderNotifier
     final now = DateTime.now();
     final rows = await db.query(
       'reminder_local',
-      where:
-          'user_id = ? AND deleted_locally = 0 AND active = 1 AND scheduled_at >= ?',
-      whereArgs: [userId, now.toIso8601String()],
-      orderBy: 'scheduled_at ASC, local_int_id ASC',
-      limit: 1,
+      where: 'user_id = ? AND deleted_locally = 0 AND active = 1',
+      whereArgs: [userId],
     );
 
     if (rows.isEmpty) return null;
 
-    final row = rows.first;
-    final scheduledAt = DateTime.tryParse(
-      row['scheduled_at']?.toString() ?? '',
-    );
-    final secondsLeft = scheduledAt == null
-        ? 0
-        : scheduledAt.difference(now).inSeconds.clamp(0, 1 << 31);
+    Map<String, Object?>? bestRow;
+    DateTime? bestScheduledAt;
+    for (final row in rows) {
+      final candidate = parseLocalDateTime(row['scheduled_at']);
+      if (candidate == null || candidate.isBefore(now)) {
+        continue;
+      }
+      if (bestScheduledAt == null || candidate.isBefore(bestScheduledAt)) {
+        bestScheduledAt = candidate;
+        bestRow = row;
+      }
+    }
+
+    if (bestRow == null || bestScheduledAt == null) return null;
+
+    final row = bestRow;
+    final scheduledAt = bestScheduledAt;
+    final secondsLeft = scheduledAt.difference(now).inSeconds.clamp(0, 1 << 31);
 
     return UpcomingReminder(
       id:
@@ -192,6 +208,7 @@ final upcomingReminderProvider =
       UpcomingReminderNotifier,
       AsyncValue<UpcomingReminder?>
     >((ref) {
-      final user = ref.watch(userProvider);
-      return UpcomingReminderNotifier(userId: user?.id ?? 0);
+      // A profile refresh should keep the same account's cache and request.
+      final userId = ref.watch(userProvider.select((user) => user?.id ?? 0));
+      return UpcomingReminderNotifier(userId: userId);
     });

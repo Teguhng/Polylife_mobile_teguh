@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -188,10 +190,15 @@ class _KeuanganFormScreenState extends ConsumerState<KeuanganFormScreen> {
     if (!_formKey.currentState!.validate()) return;
 
     final nominal = _parseNominal(_nominalController.text);
-    if (nominal == null || nominal <= 0) {
+    if (nominal == null ||
+        !nominal.isFinite ||
+        nominal <= 0 ||
+        nominal > 999999999999.99) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Nominal tidak valid.'),
+          content: Text(
+            'Nominal harus antara Rp 1 hingga Rp 999.999.999.999,99.',
+          ),
           backgroundColor: Color(0xFFB91C1C),
         ),
       );
@@ -311,8 +318,12 @@ class _KeuanganFormScreenState extends ConsumerState<KeuanganFormScreen> {
                 ),
               ),
               validator: (value) {
-                if ((value ?? '').trim().isEmpty) {
+                final trimmed = (value ?? '').trim();
+                if (trimmed.isEmpty) {
                   return 'Kategori wajib diisi.';
+                }
+                if (trimmed.length > 100) {
+                  return 'Kategori maksimal 100 karakter.';
                 }
                 return null;
               },
@@ -332,6 +343,13 @@ class _KeuanganFormScreenState extends ConsumerState<KeuanganFormScreen> {
               validator: (value) {
                 if ((value ?? '').trim().isEmpty) {
                   return 'Nominal wajib diisi.';
+                }
+                final parsed = _parseNominal(value ?? '');
+                if (parsed == null || !parsed.isFinite || parsed <= 0) {
+                  return 'Nominal tidak valid.';
+                }
+                if (parsed > 999999999999.99) {
+                  return 'Nominal maksimal Rp 999.999.999.999,99.';
                 }
                 return null;
               },
@@ -359,6 +377,12 @@ class _KeuanganFormScreenState extends ConsumerState<KeuanganFormScreen> {
                 hintText: 'Catatan tambahan transaksi',
                 alignLabelWithHint: true,
               ),
+              validator: (value) {
+                if (value != null && utf8.encode(value).length > 65535) {
+                  return 'Deskripsi terlalu panjang (maksimal 65.535 byte).';
+                }
+                return null;
+              },
             ),
             const SizedBox(height: 20),
             FilledButton.icon(

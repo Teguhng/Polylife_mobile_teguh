@@ -40,10 +40,12 @@ class _FilledCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
-    final startsIn = item.startAt.difference(now);
-    final startDate = DateFormat('EEE, dd MMM', 'id_ID').format(item.startAt);
-    final startTime = DateFormat('HH:mm').format(item.startAt);
-    final endTime = DateFormat('HH:mm').format(item.endAt);
+    final localStart = item.startAt.toLocal();
+    final localEnd = item.endAt.toLocal();
+    final startsIn = localStart.difference(now);
+    final startDate = DateFormat('EEE, dd MMM', 'id_ID').format(localStart);
+    final startTime = DateFormat('HH:mm').format(localStart);
+    final endTime = DateFormat('HH:mm').format(localEnd);
 
     String countdown;
     if (startsIn.inMinutes <= 0) {

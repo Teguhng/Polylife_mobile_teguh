@@ -34,6 +34,14 @@ extension AppThemeTokens on BuildContext {
   Color get appPrimarySoft =>
       isDarkMode ? const Color(0xFF1E1B4B) : const Color(0xFFEEF2FF);
 
+  Color get appOnPrimarySoft =>
+      isDarkMode ? const Color(0xFFC7D2FE) : appPrimary;
+
+  ({Color background, Color foreground}) appDarkAccent(Color accent) => (
+    background: Color.alphaBlend(accent.withValues(alpha: 0.16), appSurface),
+    foreground: Color.lerp(accent, Colors.white, 0.6)!,
+  );
+
   Color get appSuccess =>
       isDarkMode ? const Color(0xFF34D399) : const Color(0xFF16A34A);
 

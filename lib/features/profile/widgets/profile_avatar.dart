@@ -33,17 +33,19 @@ class ProfileAvatar extends StatefulWidget {
 }
 
 class _ProfileAvatarState extends State<ProfileAvatar> {
-  String? _lastAvatarUrl;
+  (int?, String?)? _lastAvatarSource;
   Future<Uint8List?>? _avatarBytesFuture;
 
   @override
   Widget build(BuildContext context) {
-    final avatarUrl = _resolveAvatarUrl(widget.user);
-    if (avatarUrl != _lastAvatarUrl) {
-      _lastAvatarUrl = avatarUrl;
-      _avatarBytesFuture = avatarUrl == null
+    final user = widget.user;
+    final avatarUrl = _resolveAvatarUrl(user);
+    final source = (user?.id, avatarUrl);
+    if (source != _lastAvatarSource) {
+      _lastAvatarSource = source;
+      _avatarBytesFuture = user == null || avatarUrl == null
           ? null
-          : _loadAvatarBytes(avatarUrl);
+          : _loadAvatarBytes(avatarUrl, user.id);
     }
 
     return Container(
@@ -94,10 +96,11 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
     );
   }
 
-  Future<Uint8List?> _loadAvatarBytes(String avatarUrl) async {
+  Future<Uint8List?> _loadAvatarBytes(String avatarUrl, int userId) async {
+    final cacheNamespace = 'profile_avatars_$userId';
     final cachedFile = await LocalImageCache.getIfExists(
       avatarUrl,
-      cacheNamespace: 'profile_avatars',
+      cacheNamespace: cacheNamespace,
     );
     if (cachedFile != null) {
       final bytes = await cachedFile.readAsBytes();
@@ -117,7 +120,7 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
         'Authorization': 'Bearer $token',
         'Accept': 'image/webp,image/*',
       },
-      cacheNamespace: 'profile_avatars',
+      cacheNamespace: cacheNamespace,
     );
   }
 
@@ -127,18 +130,16 @@ class _ProfileAvatarState extends State<ProfileAvatar> {
       return null;
     }
 
-    final resolved =
-        ApiConfig.resolveMediaUrl(profile?.avatarUrl) ??
-        ApiConfig.endpointUri('/profile/avatar').toString();
+    final endpoint = ApiConfig.endpointUri('/profile/avatar');
+    final resolved = ApiConfig.resolveMediaUrl(profile?.avatarUrl);
+    final candidate = resolved == null ? null : Uri.tryParse(resolved);
+    final uri = candidate != null && candidate.origin == endpoint.origin
+        ? candidate
+        : endpoint;
     final version = profile?.avatarUpdatedAt?.trim();
 
     if (version == null || version.isEmpty) {
-      return resolved;
-    }
-
-    final uri = Uri.tryParse(resolved);
-    if (uri == null) {
-      return resolved;
+      return uri.toString();
     }
 
     return uri

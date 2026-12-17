@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:intl/intl.dart';
 import 'package:mobile_ver/core/network/api_client.dart';
+import 'package:mobile_ver/core/utils/local_date_time.dart';
 import 'package:mobile_ver/features/todo/models/todo_item.dart';
 import 'package:mobile_ver/features/todo/repositories/todo_repository.dart';
 
@@ -87,7 +88,7 @@ class ApiTodoRepository implements TodoRepository {
   }
 
   Map<String, dynamic> _toApiPayload(TodoItem item) {
-    final dueDate = item.dueDate;
+    final dueDate = item.dueDate == null ? null : toLocalWallClock(item.dueDate!);
 
     return <String, dynamic>{
       'nama_item': item.title.trim(),
@@ -113,7 +114,7 @@ class ApiTodoRepository implements TodoRepository {
   }
 
   TodoItem _fromApiJson(Map<String, dynamic> json) {
-    final dueDate = DateTime.tryParse((json['reminder_at'] ?? '').toString());
+    final dueDate = parseLocalDateTime(json['reminder_at']);
     final reminderEnabled =
         json['reminder_enabled'] == true ||
         json['reminder_enabled'] == 1 ||
@@ -126,7 +127,7 @@ class ApiTodoRepository implements TodoRepository {
       title: (json['nama_item'] ?? '').toString(),
       description: '',
       createdAt:
-          DateTime.tryParse((json['created_at'] ?? '').toString()) ??
+          parseLocalDateTime(json['created_at']) ??
           DateTime.now(),
       dueDate: dueDate,
       priority: reminderEnabled || dueDate != null

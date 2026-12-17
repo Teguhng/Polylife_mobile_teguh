@@ -1,3 +1,5 @@
+import 'package:mobile_ver/core/utils/local_date_time.dart';
+
 class ReminderListItem {
   final int id;
   final String localUuid;
@@ -46,7 +48,7 @@ class ReminderListItem {
           json['active'] == true ||
           json['active'] == 1 ||
           json['active'] == '1',
-      scheduledAt: DateTime.tryParse(json['scheduled_at']?.toString() ?? ''),
+      scheduledAt: parseLocalDateTime(json['scheduled_at']),
       scheduledLabel: json['scheduled_label']?.toString() ?? '',
     );
   }

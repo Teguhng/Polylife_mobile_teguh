@@ -1,11 +1,15 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:mobile_ver/core/config/api_config.dart';
+import 'package:mobile_ver/core/media/local_image_cache.dart';
+import 'package:mobile_ver/core/storage/local_storage.dart';
 import 'package:mobile_ver/core/theme/app_theme_tokens.dart';
 import 'package:mobile_ver/features/ai/widgets/ai_app_bar_action.dart';
+import 'package:mobile_ver/features/auth/providers/auth_provider.dart';
 import 'package:mobile_ver/features/pengumuman/models/pengumuman_model.dart';
 import 'package:mobile_ver/features/pengumuman/providers/pengumuman_provider.dart';
 
@@ -25,7 +29,7 @@ class PengumumanListScreen extends ConsumerWidget {
               return RefreshIndicator(
                 color: context.appPrimary,
                 onRefresh: () =>
-                    ref.read(pengumumanProvider.notifier).fetchPengumuman(),
+                    ref.read(pengumumanProvider.notifier).fetchPengumuman(force: true),
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -33,7 +37,7 @@ class PengumumanListScreen extends ConsumerWidget {
                     _HeaderRow(
                       onRefresh: () => ref
                           .read(pengumumanProvider.notifier)
-                          .fetchPengumuman(),
+                          .fetchPengumuman(force: true),
                     ),
                     SizedBox(height: 18),
                     Text(
@@ -54,7 +58,7 @@ class PengumumanListScreen extends ConsumerWidget {
             return RefreshIndicator(
               color: context.appPrimary,
               onRefresh: () =>
-                  ref.read(pengumumanProvider.notifier).fetchPengumuman(),
+                  ref.read(pengumumanProvider.notifier).fetchPengumuman(force: true),
               child: ListView.separated(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -66,7 +70,7 @@ class PengumumanListScreen extends ConsumerWidget {
                     return _HeaderRow(
                       onRefresh: () => ref
                           .read(pengumumanProvider.notifier)
-                          .fetchPengumuman(),
+                          .fetchPengumuman(force: true),
                     );
                   }
 
@@ -94,7 +98,7 @@ class PengumumanListScreen extends ConsumerWidget {
           error: (err, _) => _PengumumanErrorState(
             message: _safeErrorMessage(err),
             onRetry: () =>
-                ref.read(pengumumanProvider.notifier).fetchPengumuman(),
+                ref.read(pengumumanProvider.notifier).fetchPengumuman(force: true),
           ),
         ),
       ),
@@ -496,7 +500,7 @@ class _BackButton extends StatelessWidget {
   }
 }
 
-class _ActivityImagePanel extends StatelessWidget {
+class _ActivityImagePanel extends ConsumerStatefulWidget {
   final String imageUrl;
   final Widget placeholder;
 
@@ -505,6 +509,16 @@ class _ActivityImagePanel extends StatelessWidget {
     required this.placeholder,
   });
 
+  @override
+  ConsumerState<_ActivityImagePanel> createState() =>
+      _ActivityImagePanelState();
+}
+
+class _ActivityImagePanelState extends ConsumerState<_ActivityImagePanel> {
+  Future<Uint8List?>? _imageFuture;
+  String? _loadedUrl;
+  int? _loadedUserId;
+
   Widget _placeholderPanel(BuildContext context, {bool showLoader = false}) {
     return SizedBox(
       height: 214,
@@ -512,7 +526,7 @@ class _ActivityImagePanel extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          placeholder,
+          widget.placeholder,
           if (showLoader)
             const Center(
               child: SizedBox(
@@ -529,68 +543,57 @@ class _ActivityImagePanel extends StatelessWidget {
     );
   }
 
+  Future<Uint8List?> _loadImageBytes(String imageUrl, int? userId) async {
+    final token = await LocalStorage.getToken();
+    final cacheNamespace = userId != null
+        ? LocalImageCache.pengumumanNamespace(userId)
+        : 'announcement_images';
+
+    return LocalImageCache.getOrFetchBytes(
+      imageUrl,
+      headers: LocalImageCache.authorizedHeadersForUrl(imageUrl, token),
+      cacheNamespace: cacheNamespace,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Image.network(
-      imageUrl,
-      width: double.infinity,
-      fit: BoxFit.fitWidth,
-      alignment: Alignment.topCenter,
-      gaplessPlayback: true,
-      // Cross origin public images can be displayed by an HTML img even when
-      // the media host does not grant canvas access through CORS.
-      webHtmlElementStrategy: kIsWeb
-          ? WebHtmlElementStrategy.prefer
-          : WebHtmlElementStrategy.never,
-      loadingBuilder: (context, child, progress) {
-        if (progress == null) return child;
-        return _placeholderPanel(context, showLoader: true);
-      },
-      errorBuilder: (context, error, stackTrace) {
-        final storageUrl = _storageFallbackUrl(imageUrl);
-        if (storageUrl != null) {
-          return Image.network(
-            storageUrl,
-            width: double.infinity,
-            fit: BoxFit.fitWidth,
-            alignment: Alignment.topCenter,
-            gaplessPlayback: true,
-            webHtmlElementStrategy: kIsWeb
-                ? WebHtmlElementStrategy.prefer
-                : WebHtmlElementStrategy.never,
-            loadingBuilder: (context, child, progress) {
-              if (progress == null) return child;
-              return _placeholderPanel(context, showLoader: true);
-            },
-            errorBuilder: (context, fallbackError, fallbackStackTrace) {
-              debugPrint('Activity image failed: $imageUrl ($error)');
-              debugPrint('Storage image fallback failed: $storageUrl ($fallbackError)');
-              return _placeholderPanel(context);
-            },
-          );
+    final userId = ref.watch(userProvider.select((user) => user?.id));
+
+    if (_imageFuture == null ||
+        _loadedUrl != widget.imageUrl ||
+        _loadedUserId != userId) {
+      _loadedUrl = widget.imageUrl;
+      _loadedUserId = userId;
+      _imageFuture = _loadImageBytes(widget.imageUrl, userId);
+    }
+
+    return FutureBuilder<Uint8List?>(
+      future: _imageFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return _placeholderPanel(context, showLoader: true);
         }
 
-        debugPrint('Activity image failed: $imageUrl ($error)');
-        return _placeholderPanel(context);
+        final bytes = snapshot.data;
+        if (bytes == null || bytes.isEmpty) {
+          return _placeholderPanel(context);
+        }
+
+        return Image.memory(
+          bytes,
+          width: double.infinity,
+          fit: BoxFit.fitWidth,
+          alignment: Alignment.topCenter,
+          gaplessPlayback: true,
+          errorBuilder: (context, error, stackTrace) {
+            debugPrint('Activity image failed: ${widget.imageUrl} ($error)');
+            return _placeholderPanel(context);
+          },
+        );
       },
     );
   }
-}
-
-String? _storageFallbackUrl(String imageUrl) {
-  final uri = Uri.tryParse(imageUrl);
-  if (uri == null || uri.pathSegments.length < 4) return null;
-
-  final segments = uri.pathSegments;
-  if (segments[0] != 'media' ||
-      segments[1] != 'broadcasts' ||
-      segments[2] != 'broadcasts') {
-    return null;
-  }
-
-  return uri
-      .replace(path: '/storage/${segments.skip(2).join('/')}')
-      .toString();
 }
 
 class _PosterPlaceholder extends StatelessWidget {

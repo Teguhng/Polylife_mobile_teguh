@@ -50,12 +50,13 @@ class JadwalSchedulerService {
         allItems
             .where(
               (item) =>
-                  item.startAt.isBefore(dayEnd) && item.endAt.isAfter(dayStart),
+                  item.startAt.toLocal().isBefore(dayEnd) &&
+                  item.endAt.toLocal().isAfter(dayStart),
             )
             .where((item) => !isWeekend || item.type != JadwalType.kuliah)
             .toList()
           ..sort((a, b) {
-            final byStart = a.startAt.compareTo(b.startAt);
+            final byStart = a.startAt.toLocal().compareTo(b.startAt.toLocal());
             if (byStart != 0) return byStart;
             return a.id.compareTo(b.id);
           });
@@ -94,9 +95,13 @@ class JadwalSchedulerService {
         continue;
       }
 
+      final candidateStart = candidate.startAt.toLocal();
+      final candidateEnd = candidate.endAt.toLocal();
+      final itemStart = item.startAt.toLocal();
+      final itemEnd = item.endAt.toLocal();
       final overlaps =
-          candidate.startAt.isBefore(item.endAt) &&
-          candidate.endAt.isAfter(item.startAt);
+          candidateStart.isBefore(itemEnd) &&
+          candidateEnd.isAfter(itemStart);
       if (overlaps) {
         return true;
       }
@@ -108,7 +113,7 @@ class JadwalSchedulerService {
     final now = DateTime.now();
     final completed = dayItems.where((item) => item.completed).length;
     final upcoming = dayItems
-        .where((item) => !item.completed && item.endAt.isAfter(now))
+        .where((item) => !item.completed && item.endAt.toLocal().isAfter(now))
         .length;
 
     return JadwalDayStats(

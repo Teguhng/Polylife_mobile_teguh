@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:mobile_ver/core/network/api_client.dart';
+import 'package:mobile_ver/core/utils/local_date_time.dart';
 import 'package:mobile_ver/features/jadwal/models/jadwal_item.dart';
 import 'package:mobile_ver/features/jadwal/repositories/jadwal_repository.dart';
 
@@ -96,8 +97,8 @@ class ApiJadwalRepository implements JadwalRepository {
     return <String, dynamic>{
       'title': item.title.trim(),
       'type': _typeToApi(item.type),
-      'start_at': item.startAt.toIso8601String(),
-      'end_at': item.endAt.toIso8601String(),
+      'start_at': toLocalWallClock(item.startAt).toIso8601String(),
+      'end_at': toLocalWallClock(item.endAt).toIso8601String(),
       'location': item.location.trim(),
       'notes': item.notes.trim(),
       'completed': item.completed,
@@ -106,10 +107,10 @@ class ApiJadwalRepository implements JadwalRepository {
 
   JadwalItem _fromApiJson(Map<String, dynamic> json) {
     final startAt =
-        DateTime.tryParse((json['start_at'] ?? '').toString()) ??
+        parseLocalDateTime(json['start_at']) ??
         DateTime.now();
     var endAt =
-        DateTime.tryParse((json['end_at'] ?? '').toString()) ??
+        parseLocalDateTime(json['end_at']) ??
         startAt.add(const Duration(hours: 1));
     if (!endAt.isAfter(startAt)) {
       endAt = startAt.add(const Duration(hours: 1));

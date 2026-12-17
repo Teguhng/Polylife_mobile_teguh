@@ -295,14 +295,15 @@ class _ReminderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final localScheduledAt = item.scheduledAt?.toLocal();
     final isUpcoming =
-        item.scheduledAt != null && item.scheduledAt!.isAfter(DateTime.now());
-    final timeText = item.scheduledAt == null
+        localScheduledAt != null && localScheduledAt.isAfter(DateTime.now());
+    final timeText = localScheduledAt == null
         ? 'Waktu belum tersedia'
         : DateFormat(
             "EEEE, dd MMMM yyyy '•' HH:mm",
             'id_ID',
-          ).format(item.scheduledAt!);
+          ).format(localScheduledAt);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),

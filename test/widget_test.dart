@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_ver/core/storage/local_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:mobile_ver/main.dart';
@@ -14,6 +15,7 @@ void main() {
   );
 
   setUp(() {
+    LocalStorage.resetMemoryCacheForTest();
     SharedPreferences.setMockInitialValues(<String, Object>{});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(secureStorageChannel, (call) async {
