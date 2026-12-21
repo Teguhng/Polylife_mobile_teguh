@@ -66,8 +66,19 @@ class CatatanNotifier extends StateNotifier<AsyncValue<List<Catatan>>> {
 
       try {
         await const SyncService().syncNow(userId);
-        state = AsyncValue.data(await _readLocalCatatan());
-        return true;
+        final refreshedRows = await _readLocalCatatan();
+        final pullError = SyncService.lastPullError(userId);
+        if (refreshedRows.isEmpty &&
+            pullError != null &&
+            (previous == null || showLoader)) {
+          state = AsyncValue.error(
+            'Gagal menyinkronkan catatan.',
+            StackTrace.current,
+          );
+          return false;
+        }
+        state = AsyncValue.data(refreshedRows);
+        return pullError == null;
       } catch (e, st) {
         if (localRows.isNotEmpty || (previous != null && !showLoader)) {
           return false;
@@ -351,12 +362,32 @@ class CatatanNotifier extends StateNotifier<AsyncValue<List<Catatan>>> {
     }
 
     if (userId > 0) {
+      Catatan? localItem;
       try {
-        return current?.firstWhere((item) => item.id == id);
+        localItem = current?.firstWhere((item) => item.id == id);
       } catch (_) {
         final row = await _findLocalRow(id);
-        return row == null ? null : await _fromLocalRow(row);
+        localItem = row == null ? null : await _fromLocalRow(row);
       }
+      if (localItem != null && localItem.hasFullIsi) {
+        return localItem;
+      }
+      final serverId = localItem?.serverId ?? (id > 0 ? id : null);
+      if (serverId == null) {
+        return localItem;
+      }
+      try {
+        final response = await ApiClient.get('/catatan/$serverId');
+        if (response.statusCode == 200) {
+          final remote = _parseCatatanItem(response.body);
+          if (remote != null) {
+            return remote;
+          }
+        }
+      } catch (_) {
+        // Fall back to local row when offline.
+      }
+      return localItem;
     }
 
     try {
@@ -514,12 +545,19 @@ class CatatanNotifier extends StateNotifier<AsyncValue<List<Catatan>>> {
     Map<String, Object?> row,
     bool statusSampah,
   ) async {
+    final rawIsi = row['isi']?.toString() ?? '';
+    final decryptedIsi = await LocalDataCrypto.tryDecryptString(userId, rawIsi);
+    if (decryptedIsi == null) {
+      AppErrorReporter.recordError('catatan.decrypt', 'trash_blocked');
+      return false;
+    }
+
     return _upsertLocalCatatan(
       id:
           (row['server_id'] as num?)?.toInt() ??
           (row['local_int_id'] as num?)?.toInt(),
       judul: row['judul']?.toString() ?? '',
-      isi: await _decryptLocalField(row, 'isi'),
+      isi: decryptedIsi,
       tanggal: row['tanggal']?.toString() ?? '',
       showPreview: (row['show_preview'] as num?)?.toInt() == 1,
       statusSampah: statusSampah,
@@ -568,8 +606,8 @@ class CatatanNotifier extends StateNotifier<AsyncValue<List<Catatan>>> {
       if (shouldHardDelete) {
         await txn.delete(
           'catatan_local',
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       } else {
         await txn.update(
@@ -580,8 +618,8 @@ class CatatanNotifier extends StateNotifier<AsyncValue<List<Catatan>>> {
             'updated_at': now,
             'dirty_at': now,
           },
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       }
     });
@@ -616,7 +654,13 @@ class CatatanNotifier extends StateNotifier<AsyncValue<List<Catatan>>> {
   Future<Catatan> _fromLocalRow(Map<String, Object?> row) async {
     final localUuid = row['local_uuid']?.toString() ?? '';
     final serverId = (row['server_id'] as num?)?.toInt();
-    final isi = await _decryptLocalField(row, 'isi');
+    final rawIsi = row['isi']?.toString() ?? '';
+    final decryptedIsi = await LocalDataCrypto.tryDecryptString(userId, rawIsi);
+    final isiReadable = decryptedIsi != null;
+    if (!isiReadable) {
+      AppErrorReporter.recordError('catatan.decrypt', 'read_failed');
+    }
+    final isi = decryptedIsi ?? '';
     final previewIsi = await _decryptLocalField(row, 'preview_isi');
 
     return Catatan(
@@ -632,7 +676,7 @@ class CatatanNotifier extends StateNotifier<AsyncValue<List<Catatan>>> {
       isi: isi,
       previewIsi: previewIsi,
       showPreview: (row['show_preview'] as num?)?.toInt() == 1,
-      hasFullIsi: row['has_full_isi'] == 1,
+      hasFullIsi: row['has_full_isi'] == 1 && isiReadable,
       tanggal: row['tanggal']?.toString() ?? '',
       statusSampah: row['status_sampah'] == 1,
       createdAt: DateTime.tryParse(row['created_at']?.toString() ?? ''),

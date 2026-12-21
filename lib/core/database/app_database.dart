@@ -473,10 +473,15 @@ class AppDatabase {
 
       final isi = row['isi']?.toString() ?? '';
       final previewIsi = row['preview_isi']?.toString() ?? '';
-      final encryptedIsi = await LocalDataCrypto.encryptString(userId, isi);
+      final encryptedIsi = await LocalDataCrypto.encryptString(
+        userId,
+        isi,
+        skipIfEncrypted: true,
+      );
       final encryptedPreview = await LocalDataCrypto.encryptString(
         userId,
         previewIsi,
+        skipIfEncrypted: true,
       );
 
       if (encryptedIsi != isi || encryptedPreview != previewIsi) {

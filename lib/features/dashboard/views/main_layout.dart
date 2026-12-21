@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:mobile_ver/core/sync/sync_conflict_provider.dart';
+import 'package:mobile_ver/core/sync/widgets/sync_conflict_sheet.dart';
 import 'package:mobile_ver/core/theme/app_theme_tokens.dart';
 import 'package:mobile_ver/features/catatan/providers/catatan_provider.dart';
 import 'package:mobile_ver/features/jadwal/providers/jadwal_provider.dart';
@@ -63,6 +65,9 @@ class _MainLayoutState extends ConsumerState<MainLayout>
         ref.read(catatanProvider.notifier).fetchCatatan(showLoader: false),
         ref.read(keuanganProvider.notifier).fetchKeuangan(showLoader: false),
       ]);
+      if (mounted) {
+        await ref.read(syncConflictsProvider.notifier).refresh();
+      }
     } finally {
       _refreshInFlight = false;
     }
@@ -159,31 +164,37 @@ class _MainLayoutState extends ConsumerState<MainLayout>
 
     return Scaffold(
       body: widget.child,
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: context.appSurface,
-          border: Border(top: BorderSide(color: context.appBorder)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: 74,
-            child: Row(
-              children: [
-                for (var i = 0; i < items.length; i++)
-                  Expanded(
-                    child: _BottomNavButton(
-                      item: items[i],
-                      isSelected: selectedIndex == i,
-                      activeColor: activeNavColor,
-                      inactiveColor: inactiveNavColor,
-                      onTap: () => _onItemTapped(i, context),
-                    ),
-                  ),
-              ],
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SyncConflictBanner(),
+          Container(
+            decoration: BoxDecoration(
+              color: context.appSurface,
+              border: Border(top: BorderSide(color: context.appBorder)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: SizedBox(
+                height: 74,
+                child: Row(
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Expanded(
+                        child: _BottomNavButton(
+                          item: items[i],
+                          isSelected: selectedIndex == i,
+                          activeColor: activeNavColor,
+                          inactiveColor: inactiveNavColor,
+                          onTap: () => _onItemTapped(i, context),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }

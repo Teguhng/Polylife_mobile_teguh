@@ -82,3 +82,82 @@ class SyncOutboxOperation {
     };
   }
 }
+
+class SyncConflictItem {
+  final String operationId;
+  final String entityType;
+  final String entityLocalUuid;
+  final int? entityServerId;
+  final String action;
+  final int? baseServerVersion;
+  final int serverVersion;
+  final String title;
+  final String subtitle;
+  final String localDetail;
+  final String? errorMessage;
+  final String updatedAt;
+  final bool localHiddenPreview;
+
+  const SyncConflictItem({
+    required this.operationId,
+    required this.entityType,
+    required this.entityLocalUuid,
+    required this.entityServerId,
+    required this.action,
+    required this.baseServerVersion,
+    required this.serverVersion,
+    required this.title,
+    required this.subtitle,
+    this.localDetail = '',
+    this.errorMessage,
+    required this.updatedAt,
+    this.localHiddenPreview = false,
+  });
+
+  String get entityLabel {
+    switch (entityType) {
+      case 'catatan':
+        return 'Catatan';
+      case 'keuangan':
+        return 'Keuangan';
+      case 'todolist':
+        return 'To-Do';
+      case 'jadwal':
+        return 'Jadwal';
+      case 'reminder':
+        return 'Pengingat';
+      default:
+        return entityType;
+    }
+  }
+
+  String get actionLabel {
+    switch (action) {
+      case 'delete':
+      case 'purge':
+        return 'Penghapusan';
+      case 'create':
+        return 'Pembuatan';
+      default:
+        return 'Perubahan';
+    }
+  }
+}
+
+class SyncConflictServerSummary {
+  final String title;
+  final String detail;
+  final int serverVersion;
+  final bool deleted;
+  final bool hiddenPreview;
+  final String updatedAt;
+
+  const SyncConflictServerSummary({
+    required this.title,
+    required this.detail,
+    required this.serverVersion,
+    required this.deleted,
+    this.hiddenPreview = false,
+    required this.updatedAt,
+  });
+}

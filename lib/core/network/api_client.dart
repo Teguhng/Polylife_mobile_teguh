@@ -30,6 +30,17 @@ class ApiClient {
         .timeout(_timeout);
   }
 
+  static Future<http.StreamedResponse> openEvents(
+    http.Client client,
+    String endpoint,
+  ) async {
+    final request = http.Request('GET', ApiConfig.endpointUri(endpoint))
+      ..followRedirects = false
+      ..headers.addAll(await _getHeaders())
+      ..headers['Accept'] = 'text/event-stream';
+    return client.send(request).timeout(const Duration(seconds: 5));
+  }
+
   static Future<http.Response> post(
     String endpoint,
     Map<String, dynamic> body,

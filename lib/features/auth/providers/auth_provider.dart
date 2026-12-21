@@ -68,6 +68,7 @@ class AuthController extends StateNotifier<bool> {
        super(false) {
     SyncService.setOnAuthRequired(_onSyncAuthRequired);
     SyncService.onTodoReminderChanged = _onTodoReminderChanged;
+    SyncService.onRemindersSynced = _onRemindersSynced;
     if (autoCheckAuth) {
       _checkAuthStatus();
     } else {
@@ -79,7 +80,16 @@ class AuthController extends StateNotifier<bool> {
   void dispose() {
     SyncService.setOnAuthRequired(null);
     SyncService.onTodoReminderChanged = null;
+    SyncService.onRemindersSynced = null;
     super.dispose();
+  }
+
+  Future<void> _onRemindersSynced(int userId) async {
+    if (_isLoggingOut || ref.read(userProvider)?.id != userId) return;
+    try {
+      await ReminderNotificationService.instance
+          .scheduleUserRemindersFromDatabase(userId);
+    } catch (_) {}
   }
 
   Future<void> _onTodoReminderChanged(
@@ -681,6 +691,9 @@ class AuthController extends StateNotifier<bool> {
         await clear(currentUser.id);
       }
 
+      if (currentUser != null) {
+        SyncService.clearPullError(currentUser.id);
+      }
       await LocalImageCache.clearUserCaches(currentUser?.id);
       await LocalStorage.removeToken();
       await LocalStorage.removeUser();
@@ -698,6 +711,7 @@ class AuthController extends StateNotifier<bool> {
     bool discardChanges = false,
   }) async {
     if (currentUser != null) {
+      SyncService.clearPullError(currentUser.id);
       await ReminderNotificationService.instance.cancelAll();
       final clear = discardChanges ? _clearUserData : _clearSyncedUserData;
       await clear(currentUser.id);

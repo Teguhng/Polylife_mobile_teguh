@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 
+import 'package:mobile_ver/core/theme/app_theme_tokens.dart';
+import 'package:mobile_ver/core/widgets/poly_markdown_view.dart';
 import 'package:mobile_ver/features/catatan/models/catatan_model.dart';
 
 class CatatanNoteCard extends StatefulWidget {
@@ -22,24 +25,32 @@ class CatatanNoteCard extends StatefulWidget {
 class _CatatanNoteCardState extends State<CatatanNoteCard> {
   bool _expanded = false;
 
+  String _formatDateLabel(DateTime value) {
+    try {
+      return DateFormat('dd MMM yyyy', 'id_ID').format(value);
+    } catch (_) {
+      return DateFormat('dd MMM yyyy').format(value);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final dateLabel = DateFormat(
-      'dd MMM yyyy',
-      'id_ID',
-    ).format(widget.item.tanggalAsDate);
-    final content = widget.item.listPreview.isEmpty
-        ? widget.item.showPreview
-              ? '(Tanpa isi)'
-              : 'Preview disembunyikan'
-        : widget.item.listPreview;
+    final dateLabel = _formatDateLabel(widget.item.tanggalAsDate);
+    final String content;
+    if (!widget.item.showPreview) {
+      content = 'Preview disembunyikan';
+    } else {
+      final stripped = stripMarkdownForPreview(widget.item.listPreview);
+      content = stripped.isEmpty ? '(Tanpa isi)' : stripped;
+    }
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
+        color: context.appSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: context.appBorder),
+        boxShadow: context.appCardShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -52,13 +63,13 @@ class _CatatanNoteCardState extends State<CatatanNoteCard> {
                   vertical: 4,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEEF2FF),
+                  color: context.appPrimarySoft,
                   borderRadius: BorderRadius.circular(99),
                 ),
                 child: Text(
                   dateLabel,
-                  style: const TextStyle(
-                    color: Color(0xFF4F46E5),
+                  style: GoogleFonts.plusJakartaSans(
+                    color: context.appOnPrimarySoft,
                     fontWeight: FontWeight.w700,
                     fontSize: 12,
                   ),
@@ -66,6 +77,7 @@ class _CatatanNoteCardState extends State<CatatanNoteCard> {
               ),
               const Spacer(),
               IconButton(
+                tooltip: _expanded ? 'Ringkas preview' : 'Perluas preview',
                 onPressed: () => setState(() => _expanded = !_expanded),
                 visualDensity: VisualDensity.compact,
                 icon: Icon(
@@ -73,7 +85,7 @@ class _CatatanNoteCardState extends State<CatatanNoteCard> {
                       ? Icons.fullscreen_exit_rounded
                       : Icons.open_in_full_rounded,
                   size: 18,
-                  color: const Color(0xFFA5B4FC),
+                  color: context.appMuted,
                 ),
               ),
             ],
@@ -81,9 +93,9 @@ class _CatatanNoteCardState extends State<CatatanNoteCard> {
           const SizedBox(height: 8),
           Text(
             widget.item.judul,
-            style: const TextStyle(
-              color: Color(0xFF0F172A),
-              fontSize: 31 / 2,
+            style: GoogleFonts.plusJakartaSans(
+              color: context.appText,
+              fontSize: 15.5,
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -92,19 +104,29 @@ class _CatatanNoteCardState extends State<CatatanNoteCard> {
             content,
             maxLines: _expanded ? null : 2,
             overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-            style: const TextStyle(color: Color(0xFF334155), height: 1.35),
+            style: GoogleFonts.plusJakartaSans(
+              color: context.appMuted,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+              height: 1.45,
+            ),
           ),
           const SizedBox(height: 12),
-          const Divider(height: 1),
-          const SizedBox(height: 10),
+          Divider(height: 1, color: context.appBorder),
+          const SizedBox(height: 8),
           Row(
             children: [
               TextButton.icon(
                 onPressed: widget.onEdit,
                 icon: const Icon(Icons.edit_outlined, size: 16),
-                label: const Text('Edit'),
+                label: Text(
+                  'Edit',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF4F46E5),
+                  foregroundColor: context.appPrimary,
                   visualDensity: VisualDensity.compact,
                 ),
               ),
@@ -112,9 +134,14 @@ class _CatatanNoteCardState extends State<CatatanNoteCard> {
               TextButton.icon(
                 onPressed: widget.onDelete,
                 icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                label: const Text('Hapus'),
+                label: Text(
+                  'Hapus',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFFE11D48),
+                  foregroundColor: context.appDanger,
                   visualDensity: VisualDensity.compact,
                 ),
               ),

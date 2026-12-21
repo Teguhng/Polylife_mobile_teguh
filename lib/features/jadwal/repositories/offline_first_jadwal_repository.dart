@@ -37,6 +37,8 @@ class OfflineFirstJadwalRepository
   @override
   Future<void> synchronize() => _syncService.syncNow(userId);
 
+  String? get lastSyncError => SyncService.lastPullError(userId);
+
   @override
   Future<List<JadwalItem>> readCached() async {
     if (userId <= 0) return const <JadwalItem>[];
@@ -148,8 +150,8 @@ class OfflineFirstJadwalRepository
           'updated_at': now,
           'dirty_at': now,
         },
-        where: 'local_uuid = ?',
-        whereArgs: [localUuid],
+        where: 'user_id = ? AND local_uuid = ?',
+        whereArgs: [userId, localUuid],
       );
 
       await SyncOutboxManager.enqueueUpsert(
@@ -180,7 +182,7 @@ class OfflineFirstJadwalRepository
     final now = DateTime.now().toIso8601String();
     var found = false;
 
-    await AppDatabase.instance.transaction((txn) async {
+    await (await _database).transaction((txn) async {
       final row = await _findRowByIdInTxn(txn, id);
       if (row == null) return;
       found = true;
@@ -205,8 +207,8 @@ class OfflineFirstJadwalRepository
       if (shouldHardDelete) {
         await txn.delete(
           'jadwal_local',
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       } else {
         await txn.update(
@@ -217,8 +219,8 @@ class OfflineFirstJadwalRepository
             'updated_at': now,
             'dirty_at': now,
           },
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       }
     });
@@ -235,8 +237,8 @@ class OfflineFirstJadwalRepository
     if (item.localUuid.isNotEmpty) {
       final rows = await db.query(
         'jadwal_local',
-        where: 'local_uuid = ?',
-        whereArgs: [item.localUuid],
+        where: 'user_id = ? AND local_uuid = ?',
+        whereArgs: [userId, item.localUuid],
         limit: 1,
       );
       if (rows.isNotEmpty) return rows.first;

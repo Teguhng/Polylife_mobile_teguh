@@ -29,8 +29,14 @@ class LocalDataCrypto {
     return value != null && value.startsWith('$_prefix:');
   }
 
-  static Future<String> encryptString(int userId, String value) async {
-    if (value.isEmpty || userId <= 0 || isEncryptedString(value)) {
+  static Future<String> encryptString(
+    int userId,
+    String value, {
+    bool skipIfEncrypted = false,
+  }) async {
+    if (value.isEmpty ||
+        userId <= 0 ||
+        (skipIfEncrypted && isEncryptedString(value))) {
       return value;
     }
 

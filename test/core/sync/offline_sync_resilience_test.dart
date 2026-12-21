@@ -5,10 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:mobile_ver/core/observability/app_error_reporter.dart';
+import 'package:mobile_ver/core/security/local_data_crypto.dart';
 import 'package:mobile_ver/core/storage/local_storage.dart';
+import 'package:mobile_ver/core/sync/cache_first_list_loader.dart';
 import 'package:mobile_ver/core/sync/sync_models.dart';
 import 'package:mobile_ver/core/sync/sync_outbox_manager.dart';
 import 'package:mobile_ver/core/sync/sync_service.dart';
+import 'package:mobile_ver/features/jadwal/models/jadwal_item.dart';
+import 'package:mobile_ver/features/jadwal/repositories/offline_first_jadwal_repository.dart';
 import 'package:mobile_ver/features/todo/repositories/offline_first_todo_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
@@ -219,7 +223,9 @@ void main() {
         final error = AppErrorReporter.recentErrors.single;
         expect(error.source, startsWith('sync.pull'));
         expect(error.message, isNot(contains('private-error-body')));
+        expect(SyncService.lastPullError(1), isNotNull);
         await sync.pullChanges(1);
+        expect(SyncService.lastPullError(1), isNull);
         expect(client.cursors, [epoch, token, token]);
         expect(db.table('todo_local'), hasLength(2));
         expect(db.table('sync_metadata').single['value'], _cursor);
@@ -749,6 +755,140 @@ void main() {
       expect(client.serverTodos[88]?['nama_item'], 'Resolved Local Edit');
     },
   );
+
+  test(
+    'onRemindersSynced fires for new or rescheduled reminders across any target type',
+    () async {
+      final db = _ResilienceMemoryDatabase();
+      final syncedUsers = <int>[];
+      SyncService.onRemindersSynced = (userId) async {
+        syncedUsers.add(userId);
+      };
+      addTearDown(() => SyncService.onRemindersSynced = null);
+
+      final client = _PullClient({
+        'reminder': [
+          {
+            'id': 51,
+            'sync_uuid': 'rem-jadwal-1',
+            'target_type': 'jadwal',
+            'title': 'Kuliah AI',
+            'active': true,
+            'scheduled_at': '2026-10-15T08:00:00+07:00',
+            'server_version': 1,
+          },
+        ],
+      });
+
+      await SyncService(client: client, database: db).pullChanges(1);
+      expect(syncedUsers, [1]);
+    },
+  );
+
+  test(
+    'unreadable encrypted catatan outbox row promotes successor and updates rejected state',
+    () async {
+      AppErrorReporter.clearForTest();
+      addTearDown(AppErrorReporter.clearForTest);
+      LocalDataCrypto.clearMemoryCacheForTest();
+      final db = _ResilienceMemoryDatabase();
+      db.table('catatan_local').add({
+        'user_id': 1,
+        'local_uuid': 'note-corrupt',
+        'sync_status': SyncStatus.pendingUpdate.wireName,
+        'judul': 'Corrupt',
+        'server_version': 1,
+      });
+      db.table('sync_outbox').add({
+        'operation_id': 'op-corrupt',
+        'user_id': 1,
+        'entity_type': 'catatan',
+        'entity_local_uuid': 'note-corrupt',
+        'entity_server_id': 12,
+        'action': 'update',
+        'payload_json': 'plc:v1:invalid:mac:cipher',
+        'base_server_version': 1,
+        'depends_on_operation_id': null,
+        'status': 'pending',
+        'attempt_count': 1,
+        'created_at': _cursor,
+        'updated_at': _cursor,
+      });
+
+      final client = FakeHttpApiClient();
+      await SyncService(client: client, database: db).pushPending(1);
+
+      expect(db.table('sync_outbox').single['status'], 'rejected');
+      expect(db.table('catatan_local').single['sync_status'], 'rejected');
+      expect(
+        AppErrorReporter.recentErrors.any(
+          (e) => e.source == 'sync.push.decrypt',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'OfflineFirstJadwalRepository.delete uses injected database override',
+    () async {
+      final db = _ResilienceMemoryDatabase();
+      final sync = SyncService(client: FakeHttpApiClient(), database: db);
+      final repo = OfflineFirstJadwalRepository(
+        userId: 1,
+        syncService: sync,
+        database: db,
+      );
+
+      final created = await repo.create(
+        JadwalItem(
+          id: 0,
+          title: 'Seminar Lokal',
+          type: JadwalType.personal,
+          startAt: DateTime(2026, 6, 10, 9, 0),
+          endAt: DateTime(2026, 6, 10, 10, 0),
+          location: 'Aula',
+          notes: '',
+          completed: false,
+        ),
+      );
+      expect(await repo.readCached(), hasLength(1));
+
+      await repo.delete(created.id);
+      expect(await repo.readCached(), isEmpty);
+    },
+  );
+
+  test(
+    'CacheFirstListLoader surfaces sync error when cache is empty and pull failed',
+    () async {
+      var errorCount = 0;
+      final published = <List<String>>[];
+      final cache = _FailingEmptyCache();
+      final loader = CacheFirstListLoader<String>(
+        fetchAll: () async => const <String>[],
+        cache: cache,
+        lastSyncError: () => 'http_500',
+        isActive: () => true,
+        onStart: () {},
+        onData: published.add,
+        onError: () => errorCount++,
+      );
+
+      await loader.load();
+
+      expect(published, isEmpty);
+      expect(errorCount, 1);
+    },
+  );
+}
+
+class _FailingEmptyCache implements SyncListCache<String> {
+  @override
+  Future<List<String>> readCached() async => const <String>[];
+
+  @override
+  Future<void> synchronize() async {}
 }
 
 http.Response _page(List<int> ids, String? cursor, {bool more = false}) {
@@ -995,6 +1135,10 @@ class _ResilienceMemoryDatabase implements Database, Transaction {
     if (where == 'user_id = ? AND status IN (?, ?)') {
       return row['user_id'] == values[0] &&
           values.skip(1).contains(row['status']);
+    }
+    if (where == 'user_id = ? AND (server_id = ? OR local_int_id = ?)') {
+      return row['user_id'] == values[0] &&
+          (row['server_id'] == values[1] || row['local_int_id'] == values[2]);
     }
     throw UnsupportedError('Unsupported predicate: $where');
   }

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_ver/core/config/app_mode.dart';
 import 'package:mobile_ver/core/config/api_config.dart';
@@ -117,11 +116,6 @@ class PengumumanNotifier extends StateNotifier<AsyncValue<List<Pengumuman>>> {
   }
 
   Future<void> _prefetchAnnouncementImages(List<Pengumuman> items) async {
-    // Announcement cards load their own image bytes on web so the bearer token
-    // can be sent to the authenticated API media route. Avoid a duplicate
-    // cross-origin prefetch for those visible cards.
-    if (kIsWeb) return;
-
     final urls = items
         .map((item) => _resolveImageUrl(item.imageUrl))
         .whereType<String>()

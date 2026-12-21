@@ -5,7 +5,7 @@ class ApiConfig {
   // flutter run --dart-define=POLYLIFE_API_BASE_URL=https://domainmu.com/api/v1
   static const String _configuredBaseUrl = String.fromEnvironment(
     'POLYLIFE_API_BASE_URL',
-    defaultValue: 'https://polylife.site/api/v1',
+    defaultValue: 'https://polylife.space/api/v1',
   );
 
   static const String releaseHttpsErrorMessage =

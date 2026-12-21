@@ -8,9 +8,14 @@ import '../services/ai_chat_service.dart';
 import '../widgets/ai_chat_widgets.dart';
 
 class AiAssistantSettingsSheet extends StatefulWidget {
-  const AiAssistantSettingsSheet({super.key, required this.service});
+  const AiAssistantSettingsSheet({
+    super.key,
+    required this.service,
+    this.pendingThinkingEffort,
+  });
 
   final AiChatService service;
+  final AiThinkingEffort? pendingThinkingEffort;
 
   @override
   State<AiAssistantSettingsSheet> createState() =>
@@ -62,7 +67,11 @@ class _AiAssistantSettingsSheetState extends State<AiAssistantSettingsSheet> {
             : initial.defaultMode;
         _mode = _initialMode;
         _tone = initial.tone;
-        _effort = initial.thinkingEffort;
+        final max = initial.maxThinkingEffort;
+        final pending = widget.pendingThinkingEffort;
+        _effort = max != null && pending != null
+            ? pending.clampTo(max)
+            : initial.effectiveThinkingEffort ?? initial.thinkingEffort;
       });
     } catch (error) {
       if (!mounted) return;
@@ -305,7 +314,7 @@ class _AiAssistantSettingsSheetState extends State<AiAssistantSettingsSheet> {
                   enabled: !_saving,
                   minLines: 3,
                   maxLines: 5,
-                  maxLength: 1000,
+                  maxLength: 2500,
                   decoration: _decoration(
                     context,
                     hint: 'Misalnya, jawab singkat dalam bahasa Indonesia.',

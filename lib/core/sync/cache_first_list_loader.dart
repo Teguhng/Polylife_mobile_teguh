@@ -10,6 +10,7 @@ final class CacheFirstListLoader<T> {
   CacheFirstListLoader({
     required this.fetchAll,
     required this.cache,
+    this.lastSyncError,
     required this.isActive,
     required this.onStart,
     required this.onData,
@@ -18,6 +19,7 @@ final class CacheFirstListLoader<T> {
 
   final Future<List<T>> Function() fetchAll;
   final SyncListCache<T>? cache;
+  final String? Function()? lastSyncError;
   final bool Function() isActive;
   final void Function() onStart;
   final void Function(List<T>) onData;
@@ -73,6 +75,20 @@ final class CacheFirstListLoader<T> {
       }
       if (!isActive()) return;
       await local.synchronize();
+      final failedPull = lastSyncError?.call() != null;
+      if (failedPull) {
+        final revision = ++_readRevision;
+        final rows = await local.readCached();
+        if (!isActive() || revision != _readRevision) return;
+        if (rows.isEmpty && !_hasSnapshot) {
+          onError();
+          return;
+        }
+        _hasSnapshot = true;
+        onData(rows);
+        onError();
+        return;
+      }
       await _read(local.readCached);
     } catch (_) {
       if (isActive()) onError();

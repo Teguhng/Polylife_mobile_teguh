@@ -7,6 +7,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'core/config/app_mode.dart';
 import 'core/notifications/reminder_notification_service.dart';
 import 'core/observability/app_error_reporter.dart';
+import 'core/sync/sync_service.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/providers/auth_provider.dart';
 import 'features/auth/views/forgot_password_screen.dart';
@@ -53,7 +54,7 @@ class MyApp extends ConsumerStatefulWidget {
   ConsumerState<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends ConsumerState<MyApp> {
+class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   late final _RouterRefreshNotifier _routerRefreshNotifier;
   late final ProviderSubscription<bool> _authSubscription;
   late final ProviderSubscription<bool> _authLoadingSubscription;
@@ -62,6 +63,7 @@ class _MyAppState extends ConsumerState<MyApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _routerRefreshNotifier = _RouterRefreshNotifier();
     _router = _buildRouter();
 
@@ -187,7 +189,19 @@ class _MyAppState extends ConsumerState<MyApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || AppMode.uiOnly) {
+      return;
+    }
+    final userId = ref.read(userProvider)?.id ?? 0;
+    if (userId > 0) {
+      unawaited(const SyncService().syncNow(userId));
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _authSubscription.close();
     _authLoadingSubscription.close();
     _router.dispose();
@@ -207,7 +221,6 @@ class _MyAppState extends ConsumerState<MyApp> {
         theme: AppTheme.lightTheme,
         darkTheme: AppTheme.darkTheme,
         themeMode: themeMode,
-        debugShowCheckedModeBanner: false,
         home: const Scaffold(body: Center(child: CircularProgressIndicator())),
       );
     }

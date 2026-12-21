@@ -79,6 +79,10 @@ class TodoNotifier extends StateNotifier<TodoState> {
       SyncListCache<TodoItem> cache => cache,
       _ => null,
     },
+    lastSyncError: switch (_repository) {
+      OfflineFirstTodoRepository repo => () => repo.lastSyncError,
+      _ => null,
+    },
     isActive: () => mounted,
     onStart: () => state = state.copyWith(
       isLoading: _repository is! SyncListCache<TodoItem> || state.isLoading,

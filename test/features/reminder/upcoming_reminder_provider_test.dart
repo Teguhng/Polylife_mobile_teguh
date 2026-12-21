@@ -223,6 +223,25 @@ void main() {
       );
     });
   });
+
+  test('an active account falls back to SQLite on HTTP 503 error', () async {
+    readCache = () async => [_cachedReminder()];
+    await _scenario((scope, api, uncaught) async {
+      scope.read(userProvider.notifier).state = _user(1);
+      final ready = scope
+          .read(upcomingReminderProvider.notifier)
+          .fetchReminder();
+      (await api.request(0)).complete(http.Response('unavailable', 503));
+      await ready;
+
+      expect(cacheReads, [1]);
+      expect(uncaught, isEmpty);
+      expect(
+        scope.read(upcomingReminderProvider).requireValue?.title,
+        'Cached reminder',
+      );
+    });
+  });
 }
 
 User _user(int id, {String name = 'User'}) => User(

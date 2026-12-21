@@ -87,4 +87,13 @@ void main() {
 
     expect(await LocalDataCrypto.tryDecryptString(14, encrypted), isNull);
   });
+
+  test('encrypts plaintext starting with the cipher prefix safely', () async {
+    const literalPrefixed = 'plc:v1:catatan literal milik pengguna';
+
+    final encrypted = await LocalDataCrypto.encryptString(15, literalPrefixed);
+
+    expect(encrypted, isNot(literalPrefixed));
+    expect(await LocalDataCrypto.decryptString(15, encrypted), literalPrefixed);
+  });
 }

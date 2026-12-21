@@ -74,7 +74,17 @@ class UpcomingReminderNotifier
       final response = await ApiClient.get('/reminder/next');
       if (!mounted) return;
       if (response.statusCode != 200) {
-        state = AsyncValue.error('Failed to load reminder', StackTrace.current);
+        final localReminder = await _readNextLocalReminder();
+        if (!mounted) return;
+        if (localReminder != null || previous == null) {
+          state = AsyncValue.data(localReminder);
+          _lastFetchedAt = DateTime.now();
+        } else {
+          state = AsyncValue.error(
+            'Failed to load reminder',
+            StackTrace.current,
+          );
+        }
         return;
       }
 

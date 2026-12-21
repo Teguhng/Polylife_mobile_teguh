@@ -40,6 +40,9 @@ class SyncOutboxManager {
         where: 'operation_id = ?',
         whereArgs: [opId],
       );
+      if (row['status'] == SyncStatus.conflict.wireName) {
+        SyncService.notifyConflictsChanged(userId);
+      }
     }
     return predecessor;
   }

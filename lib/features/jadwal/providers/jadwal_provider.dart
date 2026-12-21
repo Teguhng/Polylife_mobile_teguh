@@ -77,6 +77,10 @@ class JadwalNotifier extends StateNotifier<JadwalState> {
       SyncListCache<JadwalItem> cache => cache,
       _ => null,
     },
+    lastSyncError: switch (_repository) {
+      OfflineFirstJadwalRepository repo => () => repo.lastSyncError,
+      _ => null,
+    },
     isActive: () => mounted,
     onStart: () => state = state.copyWith(
       isLoading: _repository is! SyncListCache<JadwalItem> || state.isLoading,

@@ -30,6 +30,12 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
 android {
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/jni/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     namespace = "site.polylife.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion

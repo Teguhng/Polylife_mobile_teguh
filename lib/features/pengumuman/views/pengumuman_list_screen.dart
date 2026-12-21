@@ -583,8 +583,8 @@ class _ActivityImagePanelState extends ConsumerState<_ActivityImagePanel> {
         return Image.memory(
           bytes,
           width: double.infinity,
-          fit: BoxFit.contain,
-          alignment: Alignment.center,
+          fit: BoxFit.fitWidth,
+          alignment: Alignment.topCenter,
           gaplessPlayback: true,
           errorBuilder: (context, error, stackTrace) {
             debugPrint('Activity image failed: ${widget.imageUrl} ($error)');

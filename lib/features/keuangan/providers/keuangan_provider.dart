@@ -218,13 +218,19 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
         await const SyncService().syncNow(userId);
         final items = await _readLocalMonth(selectedMonth);
         final options = await _localMonthOptions(selectedMonth);
+        final pullError = SyncService.lastPullError(userId);
         state = state.copyWith(
           isLoading: false,
           items: items,
           summary: _buildSummary(items),
           selectedMonth: selectedMonth,
           monthOptions: options,
-          clearError: true,
+          errorMessage: pullError == null
+              ? null
+              : (items.isEmpty
+                    ? 'Gagal menyinkronkan data keuangan.'
+                    : 'Memakai cache lokal. Sinkronisasi keuangan belum berhasil.'),
+          clearError: pullError == null,
         );
       } catch (_) {
         state = state.copyWith(
@@ -711,8 +717,8 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
       if (shouldHardDelete) {
         await txn.delete(
           'keuangan_local',
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       } else {
         await txn.update(
@@ -723,8 +729,8 @@ class KeuanganNotifier extends StateNotifier<KeuanganState> {
             'updated_at': now,
             'dirty_at': now,
           },
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       }
     });

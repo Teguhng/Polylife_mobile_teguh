@@ -99,10 +99,16 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
       try {
         await const SyncService().syncNow(userId);
         final items = await _readLocalReminders();
+        final pullError = SyncService.lastPullError(userId);
         state = state.copyWith(
           isLoading: false,
           items: items,
-          clearError: true,
+          errorMessage: pullError == null
+              ? null
+              : (items.isEmpty
+                    ? 'Gagal memuat daftar reminder.'
+                    : 'Memakai cache lokal. Sync reminder belum berhasil.'),
+          clearError: pullError == null,
         );
         unawaited(ReminderNotificationService.instance.scheduleAll(items));
       } catch (_) {
@@ -298,8 +304,8 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
       if (shouldHardDelete) {
         await txn.delete(
           'reminder_local',
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       } else {
         await txn.update(
@@ -310,8 +316,8 @@ class ReminderListNotifier extends StateNotifier<ReminderListState> {
             'updated_at': now,
             'dirty_at': now,
           },
-          where: 'local_uuid = ?',
-          whereArgs: [localUuid],
+          where: 'user_id = ? AND local_uuid = ?',
+          whereArgs: [userId, localUuid],
         );
       }
     });

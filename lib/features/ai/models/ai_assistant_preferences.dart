@@ -34,6 +34,17 @@ enum AiThinkingEffort {
 
   final String label;
 
+  String get description => switch (this) {
+    off => 'Respons paling cepat untuk percakapan ringan.',
+    low => 'Penalaran singkat untuk tugas sederhana.',
+    high => 'Seimbang untuk sebagian besar tugas agentic.',
+    max => 'Penalaran terdalam dengan waktu respons lebih lama.',
+  };
+
+  bool exceeds(AiThinkingEffort max) => index > max.index;
+
+  AiThinkingEffort clampTo(AiThinkingEffort max) => exceeds(max) ? max : this;
+
   static AiThinkingEffort? parse(Object? value) =>
       values.where((effort) => effort.name == value).firstOrNull;
 }
@@ -48,6 +59,8 @@ class AiAssistantPreferences {
     required this.thinkingEffort,
     required this.maxThinkingEffort,
   });
+
+  static const _sentinel = Object();
 
   factory AiAssistantPreferences.fromJson(Map<String, dynamic> json) {
     final name = json['assistant_name'];
@@ -85,4 +98,36 @@ class AiAssistantPreferences {
   final AiResponseMode defaultMode;
   final AiThinkingEffort? thinkingEffort;
   final AiThinkingEffort? maxThinkingEffort;
+
+  AiThinkingEffort? get effectiveThinkingEffort {
+    final max = maxThinkingEffort;
+    if (max == null) return null;
+    final current = thinkingEffort;
+    if (current == null) return AiThinkingEffort.low.clampTo(max);
+    return current.clampTo(max);
+  }
+
+  AiAssistantPreferences copyWith({
+    String? name,
+    AiAssistantTone? tone,
+    Object? instructions = _sentinel,
+    Set<AiResponseMode>? allowedModes,
+    AiResponseMode? defaultMode,
+    Object? thinkingEffort = _sentinel,
+    Object? maxThinkingEffort = _sentinel,
+  }) => AiAssistantPreferences(
+    name: name ?? this.name,
+    tone: tone ?? this.tone,
+    instructions: identical(instructions, _sentinel)
+        ? this.instructions
+        : instructions as String?,
+    allowedModes: allowedModes ?? this.allowedModes,
+    defaultMode: defaultMode ?? this.defaultMode,
+    thinkingEffort: identical(thinkingEffort, _sentinel)
+        ? this.thinkingEffort
+        : thinkingEffort as AiThinkingEffort?,
+    maxThinkingEffort: identical(maxThinkingEffort, _sentinel)
+        ? this.maxThinkingEffort
+        : maxThinkingEffort as AiThinkingEffort?,
+  );
 }
